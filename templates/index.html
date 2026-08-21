@@ -1,0 +1,1620 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DashVector 可视化工具</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <style>
+        /* ==================== 基础重置 ==================== */
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+        html, body { height: 100%; }
+
+        :root {
+            --primary: #FF6A00;
+            --primary-hover: #e55f00;
+            --primary-light: #fff3e8;
+            --secondary: #1677ff;
+            --secondary-light: #e6f0ff;
+            --bg: #f5f7fa;
+            --card-bg: #ffffff;
+            --text: #1a1a2e;
+            --text-secondary: #6b7280;
+            --text-muted: #9ca3af;
+            --border: #e5e7eb;
+            --border-light: #f0f0f0;
+            --success: #16a34a;
+            --success-light: #dcfce7;
+            --warning: #d97706;
+            --warning-light: #fef3c7;
+            --error: #dc2626;
+            --error-light: #fee2e2;
+            --radius: 8px;
+            --radius-sm: 6px;
+            --shadow-sm: 0 1px 2px rgba(0,0,0,0.05);
+            --shadow: 0 2px 8px rgba(0,0,0,0.08);
+            --shadow-lg: 0 8px 24px rgba(0,0,0,0.12);
+            --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+            --mono: 'SF Mono', 'Fira Code', 'Consolas', 'Courier New', monospace;
+        }
+
+        body {
+            font-family: var(--font);
+            background: var(--bg);
+            color: var(--text);
+            font-size: 14px;
+            line-height: 1.6;
+        }
+
+        /* ==================== 布局 ==================== */
+        #app {
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        /* ---- 顶部导航栏 ---- */
+        .header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 24px;
+            height: 56px;
+            background: var(--card-bg);
+            border-bottom: 1px solid var(--border);
+            flex-shrink: 0;
+            z-index: 10;
+        }
+        .header-left { display: flex; align-items: center; gap: 12px; }
+        .header-logo {
+            width: 32px; height: 32px;
+            border-radius: 8px;
+            background: linear-gradient(135deg, var(--primary), #ff9500);
+            display: flex; align-items: center; justify-content: center;
+            color: #fff; font-size: 18px; font-weight: 700;
+        }
+        .header-title { font-size: 16px; font-weight: 600; }
+        .header-right { display: flex; align-items: center; gap: 16px; }
+        .connection-badge {
+            display: flex; align-items: center; gap: 6px;
+            padding: 4px 12px; border-radius: 20px;
+            font-size: 13px; font-weight: 500;
+        }
+        .connection-badge.connected { background: var(--success-light); color: var(--success); }
+        .connection-badge.disconnected { background: var(--border-light); color: var(--text-muted); }
+        .status-dot {
+            width: 8px; height: 8px; border-radius: 50%;
+        }
+        .connected .status-dot { background: var(--success); }
+        .disconnected .status-dot { background: var(--text-muted); }
+
+        /* ---- 主布局 ---- */
+        .main-layout {
+            display: flex;
+            flex: 1;
+            overflow: hidden;
+        }
+
+        /* ---- 侧边栏 ---- */
+        .sidebar {
+            width: 280px;
+            background: var(--card-bg);
+            border-right: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+            flex-shrink: 0;
+            overflow: hidden;
+        }
+        .sidebar-section {
+            padding: 16px;
+            border-bottom: 1px solid var(--border-light);
+        }
+        .sidebar-section h3 {
+            font-size: 12px; font-weight: 600;
+            color: var(--text-muted); text-transform: uppercase;
+            letter-spacing: 0.5px; margin-bottom: 12px;
+        }
+        .sidebar-search {
+            width: 100%; padding: 8px 12px;
+            border: 1px solid var(--border); border-radius: var(--radius-sm);
+            font-size: 13px; outline: none;
+            transition: border-color 0.2s;
+        }
+        .sidebar-search:focus { border-color: var(--primary); }
+        .collection-list {
+            flex: 1; overflow-y: auto; padding: 8px;
+        }
+        .collection-item {
+            display: flex; align-items: center; gap: 8px;
+            padding: 10px 12px; border-radius: var(--radius-sm);
+            cursor: pointer; transition: background 0.15s;
+            font-size: 13px;
+        }
+        .collection-item:hover { background: var(--primary-light); }
+        .collection-item.active {
+            background: var(--primary-light);
+            color: var(--primary); font-weight: 600;
+        }
+        .collection-icon { font-size: 14px; opacity: 0.7; }
+        .collection-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .sidebar-empty {
+            text-align: center; color: var(--text-muted);
+            padding: 40px 16px; font-size: 13px;
+        }
+
+        /* ---- 内容区 ---- */
+        .content {
+            flex: 1; display: flex; flex-direction: column;
+            overflow: hidden; background: var(--bg);
+        }
+        .tabs {
+            display: flex; gap: 0; padding: 0 24px;
+            background: var(--card-bg);
+            border-bottom: 1px solid var(--border);
+            flex-shrink: 0;
+        }
+        .tab {
+            padding: 14px 20px; font-size: 14px; font-weight: 500;
+            color: var(--text-secondary); cursor: pointer;
+            border-bottom: 2px solid transparent;
+            transition: all 0.2s; background: none; border-top: none;
+            border-left: none; border-right: none;
+        }
+        .tab:hover { color: var(--primary); }
+        .tab.active {
+            color: var(--primary);
+            border-bottom-color: var(--primary);
+        }
+        .tab:disabled { opacity: 0.4; cursor: not-allowed; }
+
+        .tab-content {
+            flex: 1; overflow-y: auto; padding: 24px;
+        }
+
+        /* ==================== 组件 ==================== */
+        /* ---- 卡片 ---- */
+        .card {
+            background: var(--card-bg); border-radius: var(--radius);
+            box-shadow: var(--shadow-sm); border: 1px solid var(--border);
+            margin-bottom: 16px;
+        }
+        .card-header {
+            padding: 16px 20px; border-bottom: 1px solid var(--border-light);
+            display: flex; align-items: center; justify-content: space-between;
+        }
+        .card-title { font-size: 15px; font-weight: 600; }
+        .card-body { padding: 20px; }
+
+        /* ---- 统计卡片网格 ---- */
+        .stat-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+            gap: 16px; margin-bottom: 20px;
+        }
+        .stat-card {
+            background: var(--card-bg); border: 1px solid var(--border);
+            border-radius: var(--radius); padding: 20px;
+            box-shadow: var(--shadow-sm);
+        }
+        .stat-label {
+            font-size: 12px; color: var(--text-muted);
+            text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px;
+        }
+        .stat-value { font-size: 24px; font-weight: 700; color: var(--text); }
+        .stat-sub { font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
+
+        /* ---- 按钮 ---- */
+        .btn {
+            display: inline-flex; align-items: center; gap: 6px;
+            padding: 8px 16px; border-radius: var(--radius-sm);
+            font-size: 13px; font-weight: 500; cursor: pointer;
+            border: 1px solid transparent; transition: all 0.15s;
+            font-family: inherit;
+        }
+        .btn-primary { background: var(--primary); color: #fff; }
+        .btn-primary:hover { background: var(--primary-hover); }
+        .btn-secondary { background: var(--card-bg); color: var(--text); border-color: var(--border); }
+        .btn-secondary:hover { border-color: var(--primary); color: var(--primary); }
+        .btn-danger { background: var(--error); color: #fff; }
+        .btn-danger:hover { opacity: 0.9; }
+        .btn-ghost { background: transparent; color: var(--text-secondary); }
+        .btn-ghost:hover { color: var(--primary); background: var(--primary-light); }
+        .btn-sm { padding: 4px 10px; font-size: 12px; }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+        /* ---- 表单 ---- */
+        .form-group { margin-bottom: 16px; }
+        .form-label {
+            display: block; font-size: 13px; font-weight: 500;
+            color: var(--text); margin-bottom: 6px;
+        }
+        .form-input, .form-select, .form-textarea {
+            width: 100%; padding: 8px 12px;
+            border: 1px solid var(--border); border-radius: var(--radius-sm);
+            font-size: 13px; font-family: inherit; outline: none;
+            transition: border-color 0.2s; background: var(--card-bg);
+        }
+        .form-input:focus, .form-select:focus, .form-textarea:focus {
+            border-color: var(--primary);
+        }
+        .form-textarea {
+            min-height: 80px; resize: vertical; font-family: var(--mono);
+            font-size: 12px; line-height: 1.5;
+        }
+        .form-hint { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+
+        /* ---- 表格 ---- */
+        .data-table {
+            width: 100%; border-collapse: collapse; font-size: 13px;
+        }
+        .data-table th {
+            text-align: left; padding: 10px 12px;
+            background: var(--bg); font-weight: 600;
+            color: var(--text-secondary); border-bottom: 1px solid var(--border);
+            white-space: nowrap;
+        }
+        .data-table td {
+            padding: 10px 12px; border-bottom: 1px solid var(--border-light);
+            vertical-align: top;
+        }
+        .data-table tr:hover td { background: #fafbfc; }
+        .table-wrap {
+            overflow-x: auto; border: 1px solid var(--border);
+            border-radius: var(--radius);
+        }
+        .tag {
+            display: inline-block; padding: 2px 8px;
+            border-radius: 4px; font-size: 11px; font-weight: 500;
+        }
+        .tag-blue { background: var(--secondary-light); color: var(--secondary); }
+        .tag-green { background: var(--success-light); color: var(--success); }
+        .tag-orange { background: var(--primary-light); color: var(--primary); }
+        .tag-gray { background: var(--border-light); color: var(--text-muted); }
+
+        /* ---- 模态框 ---- */
+        .modal-overlay {
+            position: fixed; inset: 0; background: rgba(0,0,0,0.4);
+            display: none; align-items: center; justify-content: center;
+            z-index: 1000; backdrop-filter: blur(2px);
+        }
+        .modal-overlay.show { display: flex; }
+        .modal {
+            background: var(--card-bg); border-radius: var(--radius);
+            box-shadow: var(--shadow-lg); width: 460px; max-width: 90vw;
+            max-height: 90vh; overflow-y: auto;
+        }
+        .modal-header {
+            padding: 20px 24px; border-bottom: 1px solid var(--border-light);
+            display: flex; align-items: center; justify-content: space-between;
+        }
+        .modal-title { font-size: 16px; font-weight: 600; }
+        .modal-close {
+            background: none; border: none; font-size: 20px;
+            cursor: pointer; color: var(--text-muted); padding: 4px;
+        }
+        .modal-close:hover { color: var(--text); }
+        .modal-body { padding: 24px; }
+        .modal-footer {
+            padding: 16px 24px; border-top: 1px solid var(--border-light);
+            display: flex; justify-content: flex-end; gap: 8px;
+        }
+
+        /* ---- Toast ---- */
+        .toast-container {
+            position: fixed; top: 70px; right: 24px; z-index: 2000;
+            display: flex; flex-direction: column; gap: 8px;
+        }
+        .toast {
+            padding: 12px 20px; border-radius: var(--radius);
+            box-shadow: var(--shadow-lg); font-size: 13px;
+            animation: slideIn 0.3s ease; max-width: 400px;
+        }
+        .toast-success { background: var(--success); color: #fff; }
+        .toast-error { background: var(--error); color: #fff; }
+        .toast-info { background: var(--secondary); color: #fff; }
+        @keyframes slideIn {
+            from { transform: translateX(100%); opacity: 0; }
+            to { transform: translateX(0); opacity: 1; }
+        }
+
+        /* ---- Loading ---- */
+        .loading-overlay {
+            position: fixed; inset: 0; background: rgba(255,255,255,0.7);
+            display: none; align-items: center; justify-content: center;
+            z-index: 1500; backdrop-filter: blur(2px);
+        }
+        .loading-overlay.show { display: flex; }
+        .spinner {
+            width: 36px; height: 36px;
+            border: 3px solid var(--border);
+            border-top-color: var(--primary);
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .loading-text { margin-left: 12px; font-size: 14px; color: var(--text-secondary); }
+
+        /* ---- 空状态 ---- */
+        .empty-state {
+            text-align: center; padding: 60px 24px;
+        }
+        .empty-state-icon { font-size: 48px; margin-bottom: 16px; }
+        .empty-state-title { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
+        .empty-state-desc { font-size: 13px; color: var(--text-muted); }
+
+        /* ---- 分数条 ---- */
+        .score-bar {
+            display: flex; align-items: center; gap: 8px;
+        }
+        .score-bar-track {
+            flex: 1; height: 6px; background: var(--border-light);
+            border-radius: 3px; overflow: hidden;
+        }
+        .score-bar-fill {
+            height: 100%; border-radius: 3px;
+            transition: width 0.3s;
+        }
+
+        /* ---- 网格布局 ---- */
+        .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+        @media (max-width: 1024px) { .grid-2 { grid-template-columns: 1fr; } }
+
+        /* ---- JSON 显示 ---- */
+        .json-view {
+            background: #1e1e2e; color: #cdd6f4;
+            padding: 16px; border-radius: var(--radius-sm);
+            font-family: var(--mono); font-size: 12px;
+            overflow-x: auto; line-height: 1.6;
+            max-height: 400px; overflow-y: auto;
+        }
+
+        /* ---- 图表容器 ---- */
+        .chart-container {
+            position: relative; height: 320px;
+            padding: 12px;
+        }
+
+        /* ---- 向量预览 ---- */
+        .vector-preview {
+            font-family: var(--mono); font-size: 11px;
+            color: var(--text-secondary); white-space: nowrap;
+            overflow: hidden; text-overflow: ellipsis; max-width: 300px;
+        }
+
+        /* ---- 行内操作按钮 ---- */
+        .row-actions { display: flex; gap: 4px; }
+
+        /* ---- 滚动条 ---- */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+        ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
+        /* ---- 可展开行 ---- */
+        .expandable-content {
+            padding: 12px 24px; background: var(--bg);
+            border-bottom: 1px solid var(--border-light);
+        }
+    </style>
+</head>
+<body>
+<div id="app">
+    <!-- ==================== 顶部导航 ==================== -->
+    <header class="header">
+        <div class="header-left">
+            <div class="header-logo">D</div>
+            <span class="header-title">DashVector 可视化工具</span>
+        </div>
+        <div class="header-right">
+            <div id="connection-badge" class="connection-badge disconnected">
+                <span class="status-dot"></span>
+                <span id="connection-text">未连接</span>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="settings-btn">设置</button>
+        </div>
+    </header>
+
+    <!-- ==================== 主布局 ==================== -->
+    <div class="main-layout">
+        <!-- 侧边栏 -->
+        <aside class="sidebar">
+            <div class="sidebar-section">
+                <button class="btn btn-primary" style="width:100%" id="connect-btn">
+                    连接 DashVector
+                </button>
+            </div>
+            <div class="sidebar-section">
+                <h3>搜索集合</h3>
+                <input type="text" class="sidebar-search" id="collection-search" placeholder="搜索集合名称...">
+            </div>
+            <div style="flex:1; display:flex; flex-direction:column; overflow:hidden;">
+                <div class="sidebar-section" style="padding-bottom:8px; border-bottom:none;">
+                    <h3>Collections</h3>
+                </div>
+                <div class="collection-list" id="collection-list">
+                    <div class="sidebar-empty">连接后显示集合列表</div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- 内容区 -->
+        <main class="content">
+            <nav class="tabs" id="tabs">
+                <button class="tab active" data-tab="overview">概览</button>
+                <button class="tab" data-tab="documents" disabled>文档浏览</button>
+                <button class="tab" data-tab="search" disabled>向量搜索</button>
+                <button class="tab" data-tab="visualize" disabled>向量可视化</button>
+                <button class="tab" data-tab="manage" disabled>管理</button>
+            </nav>
+            <div class="tab-content" id="tab-content">
+                <!-- 内容动态渲染 -->
+            </div>
+        </main>
+    </div>
+</div>
+
+<!-- ==================== 连接弹窗 ==================== -->
+<div class="modal-overlay" id="connect-modal">
+    <div class="modal">
+        <div class="modal-header">
+            <span class="modal-title">连接 DashVector</span>
+            <button class="modal-close" onclick="hideModal('connect-modal')">&times;</button>
+        </div>
+        <div class="modal-body">
+            <div class="form-group">
+                <label class="form-label">API Key</label>
+                <input type="password" class="form-input" id="input-api-key" placeholder="输入你的 DashVector API Key">
+            </div>
+            <div class="form-group">
+                <label class="form-label">Endpoint</label>
+                <input type="text" class="form-input" id="input-endpoint" placeholder="如: dashvector.cn-beijing.aliyuncs.com">
+                <div class="form-hint">在 DashScope 控制台获取，格式为 <code>dashvector.&lt;region&gt;.aliyuncs.com</code></div>
+            </div>
+            <div id="connect-error" style="display:none; color:var(--error); font-size:13px; margin-top:8px;"></div>
+        </div>
+        <div class="modal-footer">
+            <button class="btn btn-secondary" onclick="hideModal('connect-modal')">取消</button>
+            <button class="btn btn-primary" id="modal-connect-btn">连接</button>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== Toast & Loading ==================== -->
+<div class="toast-container" id="toast-container"></div>
+<div class="loading-overlay" id="loading-overlay">
+    <div class="spinner"></div>
+    <span class="loading-text" id="loading-text">加载中...</span>
+</div>
+
+<script>
+// ================================================================
+//  全局状态
+// ================================================================
+const state = {
+    connected: false,
+    endpoint: null,
+    collections: [],
+    collectionFilter: '',
+    selectedCollection: null,
+    collectionInfo: null,
+    collectionStats: null,
+    currentTab: 'overview',
+    documents: [],
+    documentDimension: 128,
+    searchResults: [],
+    charts: {}
+};
+
+// ================================================================
+//  API 辅助
+// ================================================================
+// API 基址：页面运行在静态预览代理（非 8899 端口）时，
+// 请求直连本地 Flask 服务，否则走同源相对路径
+const API_BASE = (location.origin.startsWith('http://localhost:8899') || location.origin.startsWith('http://127.0.0.1:8899'))
+    ? ''
+    : 'http://localhost:8899';
+
+async function apiCall(method, url, body) {
+    const opts = { method, headers: { 'Content-Type': 'application/json' } };
+    if (body) opts.body = JSON.stringify(body);
+    let resp;
+    try {
+        resp = await fetch(API_BASE + url, opts);
+    } catch (e) {
+        throw new Error('无法连接本地服务 (localhost:8899)，请确认 app.py 已启动');
+    }
+    const text = await resp.text();
+    let data;
+    try {
+        data = JSON.parse(text);
+    } catch (e) {
+        throw new Error('服务返回非 JSON 响应: ' + text.substring(0, 100));
+    }
+    if (!resp.ok) throw new Error(data.error || '请求失败');
+    return data;
+}
+
+// ================================================================
+//  UI 辅助
+// ================================================================
+function showToast(msg, type = 'info') {
+    const container = document.getElementById('toast-container');
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${type}`;
+    toast.textContent = msg;
+    container.appendChild(toast);
+    setTimeout(() => { toast.style.opacity = '0'; setTimeout(() => toast.remove(), 300); }, 3000);
+}
+
+function showLoading(text = '加载中...') {
+    document.getElementById('loading-text').textContent = text;
+    document.getElementById('loading-overlay').classList.add('show');
+}
+
+function hideLoading() {
+    document.getElementById('loading-overlay').classList.remove('show');
+}
+
+function showModal(id) { document.getElementById(id).classList.add('show'); }
+function hideModal(id) { document.getElementById(id).classList.remove('show'); }
+
+function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    const div = document.createElement('div');
+    div.textContent = String(str);
+    return div.innerHTML;
+}
+
+function formatJson(obj) {
+    try {
+        return JSON.stringify(obj, null, 2);
+    } catch { return String(obj); }
+}
+
+function truncate(str, maxLen) {
+    if (!str) return '';
+    str = String(str);
+    return str.length > maxLen ? str.substring(0, maxLen) + '...' : str;
+}
+
+function formatVector(vec, maxShow = 8) {
+    if (!vec || !Array.isArray(vec)) return '-';
+    if (vec.length <= maxShow) return '[' + vec.map(v => Number(v).toFixed(4)).join(', ') + ']';
+    const shown = vec.slice(0, maxShow).map(v => Number(v).toFixed(4)).join(', ');
+    return `[${shown}, ... (${vec.length}维)]`;
+}
+
+function scoreColor(score) {
+    if (score >= 0.8) return '#16a34a';
+    if (score >= 0.5) return '#d97706';
+    return '#dc2626';
+}
+
+// ================================================================
+//  连接管理
+// ================================================================
+async function checkStatus() {
+    try {
+        const data = await apiCall('GET', '/api/status');
+        state.connected = data.connected;
+        state.endpoint = data.endpoint;
+        updateConnectionUI();
+
+        if (data.connected) {
+            await loadCollections();
+        } else if (!data.dashvector_available) {
+            document.getElementById('tab-content').innerHTML = `
+                <div class="empty-state">
+                    <div class="empty-state-icon">⚠</div>
+                    <div class="empty-state-title">dashvector SDK 未安装</div>
+                    <div class="empty-state-desc">请在终端运行：<code>pip install dashvector</code></div>
+                </div>`;
+        } else {
+            showEmptyState();
+        }
+    } catch (e) {
+        showToast('状态检查失败: ' + e.message, 'error');
+    }
+}
+
+async function doConnect() {
+    const apiKey = document.getElementById('input-api-key').value.trim();
+    const endpoint = document.getElementById('input-endpoint').value.trim();
+    const errEl = document.getElementById('connect-error');
+
+    if (!apiKey || !endpoint) {
+        errEl.textContent = 'API Key 和 Endpoint 不能为空';
+        errEl.style.display = 'block';
+        return;
+    }
+    errEl.style.display = 'none';
+    showLoading('正在连接...');
+
+    try {
+        const data = await apiCall('POST', '/api/connect', { api_key: apiKey, endpoint });
+        state.connected = true;
+        state.endpoint = data.endpoint;
+        state.collections = data.collections || [];
+        updateConnectionUI();
+        renderCollectionList();
+        enableTabs();
+        selectFirstCollection();
+        hideModal('connect-modal');
+        showToast('连接成功', 'success');
+        renderTab();
+    } catch (e) {
+        errEl.textContent = e.message;
+        errEl.style.display = 'block';
+        showToast('连接失败: ' + e.message, 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+async function doDisconnect() {
+    try {
+        await apiCall('POST', '/api/disconnect');
+        state.connected = false;
+        state.endpoint = null;
+        state.collections = [];
+        state.selectedCollection = null;
+        state.collectionInfo = null;
+        updateConnectionUI();
+        renderCollectionList();
+        disableTabs();
+        showEmptyState();
+        showToast('已断开连接', 'info');
+    } catch (e) {
+        showToast('断开失败: ' + e.message, 'error');
+    }
+}
+
+function updateConnectionUI() {
+    const badge = document.getElementById('connection-badge');
+    const text = document.getElementById('connection-text');
+    const connectBtn = document.getElementById('connect-btn');
+
+    if (state.connected) {
+        badge.className = 'connection-badge connected';
+        text.textContent = state.endpoint || '已连接';
+        connectBtn.textContent = '断开连接';
+        connectBtn.onclick = doDisconnect;
+    } else {
+        badge.className = 'connection-badge disconnected';
+        text.textContent = '未连接';
+        connectBtn.textContent = '连接 DashVector';
+        connectBtn.onclick = () => showModal('connect-modal');
+    }
+}
+
+function enableTabs() {
+    document.querySelectorAll('.tab').forEach(t => t.disabled = false);
+}
+function disableTabs() {
+    document.querySelectorAll('.tab:not(:first-child)').forEach(t => t.disabled = true);
+}
+
+function showEmptyState() {
+    document.getElementById('tab-content').innerHTML = `
+        <div class="empty-state">
+            <div class="empty-state-icon">🔗</div>
+            <div class="empty-state-title">未连接到 DashVector</div>
+            <div class="empty-state-desc">点击左侧"连接 DashVector"按钮开始使用</div>
+        </div>`;
+}
+
+// ================================================================
+//  集合管理
+// ================================================================
+async function loadCollections() {
+    try {
+        const data = await apiCall('GET', '/api/collections');
+        state.collections = data.collections || [];
+        renderCollectionList();
+    } catch (e) {
+        showToast('加载集合列表失败: ' + e.message, 'error');
+    }
+}
+
+function renderCollectionList() {
+    const list = document.getElementById('collection-list');
+    const filter = state.collectionFilter.toLowerCase();
+    const filtered = state.collections.filter(c =>
+        String(c).toLowerCase().includes(filter)
+    );
+
+    if (filtered.length === 0) {
+        list.innerHTML = '<div class="sidebar-empty">' +
+            (state.collections.length === 0 ? '暂无集合' : '无匹配结果') + '</div>';
+        return;
+    }
+
+    list.innerHTML = filtered.map(name => `
+        <div class="collection-item ${state.selectedCollection === name ? 'active' : ''}"
+             onclick="selectCollection('${escapeHtml(name)}')">
+            <span class="collection-icon">📦</span>
+            <span class="collection-name">${escapeHtml(name)}</span>
+        </div>
+    `).join('');
+}
+
+function selectFirstCollection() {
+    if (state.collections.length > 0 && !state.selectedCollection) {
+        selectCollection(state.collections[0]);
+    } else {
+        renderTab();
+    }
+}
+
+async function selectCollection(name) {
+    state.selectedCollection = name;
+    renderCollectionList();
+    showLoading('加载集合信息...');
+
+    try {
+        // 并行获取集合详情和统计
+        const [infoData, statsData] = await Promise.all([
+            apiCall('GET', `/api/collections/${encodeURIComponent(name)}`),
+            apiCall('GET', `/api/collections/${encodeURIComponent(name)}/stats`)
+        ]);
+        state.collectionInfo = infoData.info;
+        state.collectionStats = statsData.stats;
+        renderTab();
+    } catch (e) {
+        showToast('加载集合信息失败: ' + e.message, 'error');
+        state.collectionInfo = null;
+        state.collectionStats = null;
+        renderTab();
+    } finally {
+        hideLoading();
+    }
+}
+
+// ================================================================
+//  标签页切换
+// ================================================================
+function switchTab(tabName) {
+    state.currentTab = tabName;
+    document.querySelectorAll('.tab').forEach(t => {
+        t.classList.toggle('active', t.dataset.tab === tabName);
+    });
+    renderTab();
+}
+
+function renderTab() {
+    if (!state.connected) { showEmptyState(); return; }
+    if (!state.selectedCollection) {
+        document.getElementById('tab-content').innerHTML = `
+            <div class="empty-state">
+                <div class="empty-state-icon">📦</div>
+                <div class="empty-state-title">请选择一个集合</div>
+                <div class="empty-state-desc">在左侧选择要查看的 Collection</div>
+            </div>`;
+        return;
+    }
+
+    switch (state.currentTab) {
+        case 'overview': renderOverview(); break;
+        case 'documents': renderDocuments(); break;
+        case 'search': renderSearch(); break;
+        case 'visualize': renderVisualize(); break;
+        case 'manage': renderManage(); break;
+    }
+}
+
+// ================================================================
+//  概览页
+// ================================================================
+function renderOverview() {
+    const info = state.collectionInfo || {};
+    const stats = state.collectionStats || {};
+    const name = state.selectedCollection;
+
+    // 从 info 和 stats 中安全提取字段
+    const dimension = info.dimension || info.dims || stats.dimension || '-';
+    const metric = info.metric || info.distance_metric || '-';
+    const status = info.status || stats.status || '-';
+    const docCount = stats.doc_count ?? stats.total_doc_count ?? info.doc_count ?? '-';
+    const createdAt = info.create_time || info.created_at || info.ctime || '-';
+
+    const metricTag = (m) => {
+        const cls = m === 'cosine' ? 'tag-blue' : m === 'dotproduct' ? 'tag-orange' : 'tag-green';
+        return `<span class="tag ${cls}">${escapeHtml(m)}</span>`;
+    };
+
+    const statusTag = (s) => {
+        const cls = s === 'RUNNING' || s === 'ACTIVE' || s === 'OK' ? 'tag-green' : 'tag-gray';
+        return `<span class="tag ${cls}">${escapeHtml(s)}</span>`;
+    };
+
+    document.getElementById('tab-content').innerHTML = `
+        <div class="stat-grid">
+            <div class="stat-card">
+                <div class="stat-label">集合名称</div>
+                <div class="stat-value" style="font-size:16px;word-break:break-all">${escapeHtml(name)}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">向量维度</div>
+                <div class="stat-value">${escapeHtml(String(dimension))}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">距离度量</div>
+                <div class="stat-value" style="font-size:20px">${metricTag(metric)}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">文档数量</div>
+                <div class="stat-value">${escapeHtml(String(docCount))}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">状态</div>
+                <div class="stat-value" style="font-size:20px">${statusTag(status)}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">创建时间</div>
+                <div class="stat-value" style="font-size:14px">${escapeHtml(String(createdAt))}</div>
+            </div>
+        </div>
+
+        <div class="grid-2">
+            <div class="card">
+                <div class="card-header"><span class="card-title">集合详情</span></div>
+                <div class="card-body">
+                    <div id="info-json" class="json-view">${escapeHtml(formatJson(info))}</div>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-header"><span class="card-title">统计信息</span></div>
+                <div class="card-body">
+                    <div id="stats-json" class="json-view">${escapeHtml(formatJson(stats))}</div>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
+// ================================================================
+//  文档浏览页
+// ================================================================
+async function renderDocuments() {
+    document.getElementById('tab-content').innerHTML = `
+        <div class="card">
+            <div class="card-header">
+                <span class="card-title">文档列表 — ${escapeHtml(state.selectedCollection)}</span>
+                <div>
+                    <label style="font-size:12px;color:var(--text-secondary)">显示数量</label>
+                    <select id="doc-topk" class="form-select" style="width:auto;display:inline-block;margin-left:8px" onchange="loadDocuments()">
+                        <option value="50">50</option>
+                        <option value="100" selected>100</option>
+                        <option value="200">200</option>
+                        <option value="500">500</option>
+                    </select>
+                    <button class="btn btn-secondary btn-sm" style="margin-left:8px" onclick="loadDocuments()">刷新</button>
+                </div>
+            </div>
+            <div class="card-body" id="doc-content">
+                <div class="empty-state"><div class="empty-state-icon">📄</div><div class="empty-state-title">点击刷新加载文档</div></div>
+            </div>
+        </div>
+    `;
+    await loadDocuments();
+}
+
+async function loadDocuments() {
+    const topkSelect = document.getElementById('doc-topk');
+    const topk = topkSelect ? parseInt(topkSelect.value) : 100;
+    const content = document.getElementById('doc-content');
+    if (!content) return;
+
+    content.innerHTML = '<div style="text-align:center;padding:40px"><div class="spinner" style="margin:0 auto"></div><p style="margin-top:12px;color:var(--text-muted)">加载文档中...</p></div>';
+
+    try {
+        const data = await apiCall('GET', `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs?topk=${topk}`);
+        state.documents = data.docs || [];
+        state.documentDimension = data.dimension || 128;
+        renderDocumentTable();
+    } catch (e) {
+        content.innerHTML = `<div class="empty-state"><div class="empty-state-icon">⚠</div><div class="empty-state-title">加载失败</div><div class="empty-state-desc">${escapeHtml(e.message)}</div></div>`;
+    }
+}
+
+function renderDocumentTable() {
+    const content = document.getElementById('doc-content');
+    if (!content) return;
+
+    if (state.documents.length === 0) {
+        content.innerHTML = '<div class="empty-state"><div class="empty-state-icon">📄</div><div class="empty-state-title">集合中没有文档</div><div class="empty-state-desc">该集合可能为空</div></div>';
+        return;
+    }
+
+    // 收集所有 fields 键
+    const fieldKeys = new Set();
+    state.documents.forEach(doc => {
+        const fields = doc.fields || doc.metadata || {};
+        if (typeof fields === 'object') Object.keys(fields).forEach(k => fieldKeys.add(k));
+    });
+    const fieldList = Array.from(fieldKeys).slice(0, 6);
+
+    content.innerHTML = `
+        <p style="margin-bottom:12px;font-size:13px;color:var(--text-secondary)">
+            共 <strong>${state.documents.length}</strong> 条文档，向量维度: ${state.documentDimension}
+        </p>
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>ID</th>
+                        ${fieldList.map(k => `<th>${escapeHtml(k)}</th>`).join('')}
+                        <th>向量预览</th>
+                        <th>操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${state.documents.map((doc, i) => {
+                        const id = doc.id || doc.doc_id || `#${i}`;
+                        const fields = doc.fields || doc.metadata || {};
+                        const vec = doc.vector || doc.values || [];
+                        return `
+                            <tr id="doc-row-${i}">
+                                <td><strong>${escapeHtml(id)}</strong></td>
+                                ${fieldList.map(k => `<td>${escapeHtml(truncate(fields[k], 30))}</td>`).join('')}
+                                <td><span class="vector-preview">${escapeHtml(formatVector(vec))}</span></td>
+                                <td>
+                                    <div class="row-actions">
+                                        <button class="btn btn-secondary btn-sm" onclick="toggleDocDetail(${i})">详情</button>
+                                        <button class="btn btn-danger btn-sm" onclick="deleteDoc('${escapeHtml(id)}')">删除</button>
+                                    </div>
+                                </td>
+                            </tr>
+                            <tr id="doc-detail-${i}" style="display:none">
+                                <td colspan="${fieldList.length + 3}">
+                                    <div class="expandable-content">
+                                        <div style="margin-bottom:8px;font-weight:600">完整向量:</div>
+                                        <div class="json-view">${escapeHtml(JSON.stringify(vec))}</div>
+                                        <div style="margin:12px 0 8px;font-weight:600">元数据 (Fields):</div>
+                                        <div class="json-view">${escapeHtml(formatJson(fields))}</div>
+                                    </div>
+                                </td>
+                            </tr>`;
+                    }).join('')}
+                </tbody>
+            </table>
+        </div>
+    `;
+}
+
+function toggleDocDetail(index) {
+    const row = document.getElementById(`doc-detail-${index}`);
+    if (row) row.style.display = row.style.display === 'none' ? 'table-row' : 'none';
+}
+
+async function deleteDoc(id) {
+    if (!confirm(`确认删除文档 ${id}?`)) return;
+    showLoading('删除中...');
+    try {
+        await apiCall('DELETE', `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs`, { ids: [id] });
+        showToast(`文档 ${id} 已删除`, 'success');
+        await loadDocuments();
+    } catch (e) {
+        showToast('删除失败: ' + e.message, 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+// ================================================================
+//  向量搜索页
+// ================================================================
+function renderSearch() {
+    document.getElementById('tab-content').innerHTML = `
+        <div class="grid-2">
+            <div class="card">
+                <div class="card-header"><span class="card-title">搜索参数</span></div>
+                <div class="card-body">
+                    <div class="form-group">
+                        <label class="form-label">搜索方式</label>
+                        <select class="form-select" id="search-mode" onchange="toggleSearchMode()">
+                            <option value="vector">按向量搜索</option>
+                            <option value="id">按 ID 搜索（查找相似）</option>
+                            <option value="text">按文本搜索（需 Embedding 模型）</option>
+                        </select>
+                    </div>
+
+                    <div class="form-group" id="search-vector-group">
+                        <label class="form-label">查询向量</label>
+                        <textarea class="form-textarea" id="search-vector" placeholder="[0.1, 0.2, 0.3, ...] 或每行一个数值"></textarea>
+                        <div class="form-hint">
+                            <button class="btn btn-secondary btn-sm" onclick="generateRandomVector()">生成随机向量</button>
+                        </div>
+                    </div>
+
+                    <div class="form-group" id="search-id-group" style="display:none">
+                        <label class="form-label">文档 ID</label>
+                        <input type="text" class="form-input" id="search-id" placeholder="输入已存在的文档 ID">
+                    </div>
+
+                    <div class="form-group" id="search-text-group" style="display:none">
+                        <label class="form-label">搜索文本</label>
+                        <input type="text" class="form-input" id="search-text" placeholder="输入查询文本">
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label">返回数量 (Top K)</label>
+                        <input type="number" class="form-input" id="search-topk" value="10" min="1" max="1000">
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label">过滤条件 (可选)</label>
+                        <input type="text" class="form-input" id="search-filter" placeholder='如: age > 18 AND category = "news"'>
+                        <div class="form-hint">DashVector 过滤表达式语法</div>
+                    </div>
+
+                    <div class="form-group">
+                        <label>
+                            <input type="checkbox" id="search-include-vector" checked> 返回向量数据
+                        </label>
+                    </div>
+
+                    <button class="btn btn-primary" onclick="performSearch()" style="width:100%">搜索</button>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">搜索结果</span>
+                    <span id="result-count" style="font-size:13px;color:var(--text-muted)"></span>
+                </div>
+                <div class="card-body" id="search-results">
+                    <div class="empty-state">
+                        <div class="empty-state-icon">🔍</div>
+                        <div class="empty-state-title">输入查询条件后点击搜索</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
+function toggleSearchMode() {
+    const mode = document.getElementById('search-mode').value;
+    document.getElementById('search-vector-group').style.display = mode === 'vector' ? 'block' : 'none';
+    document.getElementById('search-id-group').style.display = mode === 'id' ? 'block' : 'none';
+    document.getElementById('search-text-group').style.display = mode === 'text' ? 'block' : 'none';
+}
+
+async function generateRandomVector() {
+    try {
+        const data = await apiCall('GET', `/api/generate_vector/${state.documentDimension}`);
+        document.getElementById('search-vector').value = JSON.stringify(data.vector);
+    } catch (e) { showToast('生成失败: ' + e.message, 'error'); }
+}
+
+async function performSearch() {
+    const mode = document.getElementById('search-mode').value;
+    const topk = parseInt(document.getElementById('search-topk').value) || 10;
+    const filter = document.getElementById('search-filter').value.trim();
+    const includeVector = document.getElementById('search-include-vector').checked;
+    const resultsEl = document.getElementById('search-results');
+
+    let body = { topk, filter: filter || undefined, include_vector: includeVector };
+
+    if (mode === 'vector') {
+        let vecStr = document.getElementById('search-vector').value.trim();
+        if (!vecStr) { showToast('请输入查询向量', 'error'); return; }
+        try { body.vector = JSON.parse(vecStr); }
+        catch { body.vector = vecStr; }  // 交给后端处理
+    } else if (mode === 'id') {
+        body.id = document.getElementById('search-id').value.trim();
+        if (!body.id) { showToast('请输入文档 ID', 'error'); return; }
+    } else if (mode === 'text') {
+        body.vector = document.getElementById('search-text').value.trim();
+        if (!body.vector) { showToast('请输入搜索文本', 'error'); return; }
+    }
+
+    showLoading('搜索中...');
+    resultsEl.innerHTML = '<div style="text-align:center;padding:40px"><div class="spinner" style="margin:0 auto"></div></div>';
+
+    try {
+        const data = await apiCall('POST', `/api/collections/${encodeURIComponent(state.selectedCollection)}/query`, body);
+        state.searchResults = data.results || [];
+        renderSearchResults();
+    } catch (e) {
+        resultsEl.innerHTML = `<div class="empty-state"><div class="empty-state-icon">⚠</div><div class="empty-state-title">搜索失败</div><div class="empty-state-desc">${escapeHtml(e.message)}</div></div>`;
+        showToast('搜索失败: ' + e.message, 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+function renderSearchResults() {
+    const resultsEl = document.getElementById('search-results');
+    const countEl = document.getElementById('result-count');
+
+    if (state.searchResults.length === 0) {
+        countEl.textContent = '';
+        resultsEl.innerHTML = '<div class="empty-state"><div class="empty-state-icon">📭</div><div class="empty-state-title">无搜索结果</div></div>';
+        return;
+    }
+
+    countEl.textContent = `共 ${state.searchResults.length} 条结果`;
+
+    // 收集 field 键
+    const fieldKeys = new Set();
+    state.searchResults.forEach(r => {
+        const f = r.fields || r.metadata || {};
+        if (typeof f === 'object') Object.keys(f).forEach(k => fieldKeys.add(k));
+    });
+    const fieldList = Array.from(fieldKeys).slice(0, 5);
+
+    resultsEl.innerHTML = `
+        <div class="table-wrap" style="margin-bottom:16px">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>ID</th>
+                        <th>相似度</th>
+                        ${fieldList.map(k => `<th>${escapeHtml(k)}</th>`).join('')}
+                        <th>操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${state.searchResults.map((r, i) => {
+                        const id = r.id || r.doc_id || `#${i}`;
+                        const score = r.score ?? r.similarity ?? 0;
+                        const pct = (score * 100).toFixed(1);
+                        const fields = r.fields || r.metadata || {};
+                        const vec = r.vector || r.values || [];
+                        return `
+                            <tr>
+                                <td>${i + 1}</td>
+                                <td><strong>${escapeHtml(id)}</strong></td>
+                                <td>
+                                    <div class="score-bar">
+                                        <div class="score-bar-track">
+                                            <div class="score-bar-fill" style="width:${pct}%;background:${scoreColor(score)}"></div>
+                                        </div>
+                                        <span style="font-size:12px;min-width:48px">${pct}%</span>
+                                    </div>
+                                </td>
+                                ${fieldList.map(k => `<td>${escapeHtml(truncate(fields[k], 25))}</td>`).join('')}
+                                <td><button class="btn btn-secondary btn-sm" onclick='showDocDetail(${JSON.stringify({id, score, fields, vec}).replace(/'/g,"&#39;")})'>详情</button></td>
+                            </tr>`;
+                    }).join('')}
+                </tbody>
+            </table>
+        </div>
+        <div class="card">
+            <div class="card-header"><span class="card-title">相似度分布</span></div>
+            <div class="card-body">
+                <div class="chart-container"><canvas id="score-chart"></canvas></div>
+            </div>
+        </div>
+    `;
+
+    renderScoreChart();
+}
+
+function renderScoreChart() {
+    const canvas = document.getElementById('score-chart');
+    if (!canvas) return;
+
+    if (state.charts.score) state.charts.score.destroy();
+
+    const labels = state.searchResults.map((r, i) => `#${i + 1}`);
+    const scores = state.searchResults.map(r => {
+        const s = r.score ?? r.similarity ?? 0;
+        return Number(s).toFixed(4);
+    });
+    const colors = scores.map(s => scoreColor(parseFloat(s)));
+
+    state.charts.score = new Chart(canvas, {
+        type: 'bar',
+        data: {
+            labels,
+            datasets: [{
+                label: '相似度',
+                data: scores,
+                backgroundColor: colors,
+                borderRadius: 4
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: {
+                y: { beginAtZero: true, max: 1, title: { display: true, text: '相似度' } },
+                x: { title: { display: true, text: '结果序号' } }
+            }
+        }
+    });
+}
+
+function showDocDetail(data) {
+    // 用 modal 展示详情
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay show';
+    overlay.innerHTML = `
+        <div class="modal" style="width:600px">
+            <div class="modal-header">
+                <span class="modal-title">文档详情 — ${escapeHtml(data.id)}</span>
+                <button class="modal-close" onclick="this.closest('.modal-overlay').remove()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label class="form-label">相似度</label>
+                    <div style="font-size:18px;font-weight:600;color:${scoreColor(data.score)}">${(data.score * 100).toFixed(2)}%</div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">向量 (${data.vec.length}维)</label>
+                    <div class="json-view">${escapeHtml(JSON.stringify(data.vec))}</div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">元数据 (Fields)</label>
+                    <div class="json-view">${escapeHtml(formatJson(data.fields))}</div>
+                </div>
+            </div>
+        </div>`;
+    overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
+    document.body.appendChild(overlay);
+}
+
+// ================================================================
+//  向量可视化页
+// ================================================================
+function renderVisualize() {
+    document.getElementById('tab-content').innerHTML = `
+        <div class="card">
+            <div class="card-header">
+                <span class="card-title">向量 2D 可视化 — ${escapeHtml(state.selectedCollection)}</span>
+                <div>
+                    <label style="font-size:12px;color:var(--text-secondary)">采样数量</label>
+                    <select id="viz-topk" class="form-select" style="width:auto;display:inline-block;margin-left:8px">
+                        <option value="100">100</option>
+                        <option value="200" selected>200</option>
+                        <option value="500">500</option>
+                        <option value="1000">1000</option>
+                    </select>
+                    <button class="btn btn-primary btn-sm" style="margin-left:8px" onclick="loadVisualization()">生成可视化</button>
+                </div>
+            </div>
+            <div class="card-body" id="viz-content">
+                <div class="empty-state">
+                    <div class="empty-state-icon">📊</div>
+                    <div class="empty-state-title">点击"生成可视化"开始</div>
+                    <div class="empty-state-desc">使用 PCA 降维将高维向量投影到 2D 平面</div>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
+async function loadVisualization() {
+    const topkSelect = document.getElementById('viz-topk');
+    const topk = topkSelect ? parseInt(topkSelect.value) : 200;
+    const content = document.getElementById('viz-content');
+
+    content.innerHTML = '<div style="text-align:center;padding:40px"><div class="spinner" style="margin:0 auto"></div><p style="margin-top:12px;color:var(--text-muted)">正在降维计算...</p></div>';
+    showLoading('PCA 降维中...');
+
+    try {
+        const data = await apiCall('GET', `/api/collections/${encodeURIComponent(state.selectedCollection)}/visualize?topk=${topk}`);
+        renderScatterPlot(data);
+    } catch (e) {
+        content.innerHTML = `<div class="empty-state"><div class="empty-state-icon">⚠</div><div class="empty-state-title">可视化失败</div><div class="empty-state-desc">${escapeHtml(e.message)}</div></div>`;
+    } finally {
+        hideLoading();
+    }
+}
+
+function renderScatterPlot(data) {
+    const content = document.getElementById('viz-content');
+    const points = data.points || [];
+    const ev = data.explained_variance || [0, 0];
+    const dim = data.dimension || '-';
+    const total = data.total_docs || 0;
+
+    if (points.length === 0) {
+        content.innerHTML = '<div class="empty-state"><div class="empty-state-icon">📭</div><div class="empty-state-title">无数据</div></div>';
+        return;
+    }
+
+    content.innerHTML = `
+        <div class="stat-grid" style="margin-bottom:16px">
+            <div class="stat-card">
+                <div class="stat-label">原始维度</div>
+                <div class="stat-value">${dim}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">采样数量</div>
+                <div class="stat-value">${total}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">主成分 1 解释方差</div>
+                <div class="stat-value">${ev[0].toFixed(1)}%</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">主成分 2 解释方差</div>
+                <div class="stat-value">${ev[1].toFixed(1)}%</div>
+            </div>
+        </div>
+        <div class="card">
+            <div class="card-header"><span class="card-title">PCA 2D 散点图</span></div>
+            <div class="card-body">
+                <div class="chart-container" style="height:500px">
+                    <canvas id="scatter-chart"></canvas>
+                </div>
+            </div>
+        </div>
+    `;
+
+    const canvas = document.getElementById('scatter-chart');
+    if (state.charts.scatter) state.charts.scatter.destroy();
+
+    state.charts.scatter = new Chart(canvas, {
+        type: 'scatter',
+        data: {
+            datasets: [{
+                label: '文档',
+                data: points.map(p => ({ x: p.x, y: p.y })),
+                backgroundColor: 'rgba(255, 106, 0, 0.6)',
+                borderColor: 'rgba(255, 106, 0, 1)',
+                pointRadius: 4,
+                pointHoverRadius: 8
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: { display: false },
+                tooltip: {
+                    callbacks: {
+                        label: function(ctx) {
+                            const p = points[ctx.dataIndex];
+                            const fields = p.fields || {};
+                            const fieldStr = Object.entries(fields)
+                                .slice(0, 3)
+                                .map(([k, v]) => `${k}: ${truncate(String(v), 20)}`)
+                                .join(', ');
+                            return [`ID: ${p.id}`, fieldStr].filter(Boolean);
+                        }
+                    }
+                }
+            },
+            scales: {
+                x: { title: { display: true, text: `主成分 1 (${ev[0].toFixed(1)}%)` } },
+                y: { title: { display: true, text: `主成分 2 (${ev[1].toFixed(1)}%)` } }
+            }
+        }
+    });
+}
+
+// ================================================================
+//  管理页
+// ================================================================
+function renderManage() {
+    document.getElementById('tab-content').innerHTML = `
+        <div class="grid-2">
+            <!-- 创建集合 -->
+            <div class="card">
+                <div class="card-header"><span class="card-title">创建新集合</span></div>
+                <div class="card-body">
+                    <div class="form-group">
+                        <label class="form-label">集合名称</label>
+                        <input type="text" class="form-input" id="new-col-name" placeholder="如: my_collection">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">向量维度</label>
+                        <input type="number" class="form-input" id="new-col-dim" placeholder="如: 1536" value="768">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">距离度量</label>
+                        <select class="form-select" id="new-col-metric">
+                            <option value="cosine">Cosine (余弦相似度)</option>
+                            <option value="dotproduct">Dot Product (内积)</option>
+                            <option value="euclidean">Euclidean (欧氏距离)</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">数据类型</label>
+                        <select class="form-select" id="new-col-dtype">
+                            <option value="Float">Float (浮点)</option>
+                            <option value="Binary">Binary (二进制)</option>
+                        </select>
+                    </div>
+                    <button class="btn btn-primary" onclick="createCollection()" style="width:100%">创建集合</button>
+                </div>
+            </div>
+
+            <!-- 删除集合 -->
+            <div class="card">
+                <div class="card-header"><span class="card-title">删除集合</span></div>
+                <div class="card-body">
+                    <div class="form-group">
+                        <label class="form-label">选择集合</label>
+                        <select class="form-select" id="del-col-name">
+                            ${state.collections.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}
+                        </select>
+                    </div>
+                    <button class="btn btn-danger" onclick="deleteCollection()" style="width:100%">删除选中集合</button>
+                    <div class="form-hint" style="margin-top:12px;color:var(--error)">⚠ 删除操作不可恢复</div>
+                </div>
+            </div>
+
+            <!-- 插入文档 -->
+            <div class="card">
+                <div class="card-header"><span class="card-title">插入文档</span></div>
+                <div class="card-body">
+                    <div class="form-group">
+                        <label class="form-label">目标集合</label>
+                        <select class="form-select" id="insert-col-name">
+                            ${state.collections.map(c => `<option value="${escapeHtml(c)}" ${c === state.selectedCollection ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">文档 ID (可选)</label>
+                        <input type="text" class="form-input" id="insert-doc-id" placeholder="留空则自动生成">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">向量数据</label>
+                        <textarea class="form-textarea" id="insert-doc-vector" placeholder="[0.1, 0.2, 0.3, ...]"></textarea>
+                        <div class="form-hint">
+                            <button class="btn btn-secondary btn-sm" onclick="genRandomForInsert()">生成随机向量</button>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">元数据 (Fields, JSON)</label>
+                        <textarea class="form-textarea" id="insert-doc-fields" placeholder='{"title": "示例文档", "category": "test"}'></textarea>
+                    </div>
+                    <button class="btn btn-primary" onclick="insertDocument()" style="width:100%">插入文档</button>
+                </div>
+            </div>
+
+            <!-- 集合列表 -->
+            <div class="card">
+                <div class="card-header"><span class="card-title">全部集合 (${state.collections.length})</span></div>
+                <div class="card-body">
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead><tr><th>#</th><th>集合名称</th><th>操作</th></tr></thead>
+                            <tbody>
+                                ${state.collections.map((c, i) => `
+                                    <tr>
+                                        <td>${i + 1}</td>
+                                        <td><strong>${escapeHtml(c)}</strong></td>
+                                        <td><button class="btn btn-danger btn-sm" onclick="deleteCollectionByName('${escapeHtml(c)}')">删除</button></td>
+                                    </tr>`).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
+async function createCollection() {
+    const name = document.getElementById('new-col-name').value.trim();
+    const dim = parseInt(document.getElementById('new-col-dim').value);
+    const metric = document.getElementById('new-col-metric').value;
+    const dtype = document.getElementById('new-col-dtype').value;
+
+    if (!name || !dim) { showToast('名称和维度不能为空', 'error'); return; }
+
+    showLoading('创建中...');
+    try {
+        await apiCall('POST', '/api/collections', { name, dimension: dim, metric, dtype });
+        showToast(`集合 ${name} 创建成功`, 'success');
+        await loadCollections();
+        renderManage();
+    } catch (e) { showToast('创建失败: ' + e.message, 'error'); }
+    finally { hideLoading(); }
+}
+
+async function deleteCollection() {
+    const name = document.getElementById('del-col-name').value;
+    if (!confirm(`确认删除集合 ${name}? 此操作不可恢复!`)) return;
+    await deleteCollectionByName(name);
+}
+
+async function deleteCollectionByName(name) {
+    if (!confirm(`确认删除集合 ${name}? 此操作不可恢复!`)) return;
+    showLoading('删除中...');
+    try {
+        await apiCall('DELETE', `/api/collections/${encodeURIComponent(name)}`);
+        showToast(`集合 ${name} 已删除`, 'success');
+        if (state.selectedCollection === name) state.selectedCollection = null;
+        await loadCollections();
+        if (state.currentTab === 'manage') renderManage();
+        else renderTab();
+    } catch (e) { showToast('删除失败: ' + e.message, 'error'); }
+    finally { hideLoading(); }
+}
+
+async function genRandomForInsert() {
+    const colName = document.getElementById('insert-col-name').value;
+    try {
+        const infoData = await apiCall('GET', `/api/collections/${encodeURIComponent(colName)}`);
+        const infoObj = infoData.info || {};
+        const dim = infoObj.dimension || infoObj.dims || infoObj.dim || 128;
+        const data = await apiCall('GET', `/api/generate_vector/${dim}`);
+        document.getElementById('insert-doc-vector').value = JSON.stringify(data.vector);
+    } catch (e) { showToast('获取维度失败: ' + e.message, 'error'); }
+}
+
+async function insertDocument() {
+    const colName = document.getElementById('insert-col-name').value;
+    const id = document.getElementById('insert-doc-id').value.trim();
+    let vecStr = document.getElementById('insert-doc-vector').value.trim();
+    let fieldsStr = document.getElementById('insert-doc-fields').value.trim();
+
+    if (!vecStr) { showToast('请输入向量数据', 'error'); return; }
+
+    let vector;
+    try { vector = JSON.parse(vecStr); }
+    catch { showToast('向量格式错误，请输入 JSON 数组', 'error'); return; }
+
+    let fields = {};
+    if (fieldsStr) {
+        try { fields = JSON.parse(fieldsStr); }
+        catch { showToast('元数据格式错误，请输入有效 JSON', 'error'); return; }
+    }
+
+    const doc = { vector, fields };
+    if (id) doc.id = id;
+
+    showLoading('插入中...');
+    try {
+        await apiCall('POST', `/api/collections/${encodeURIComponent(colName)}/docs`, { docs: [doc] });
+        showToast('文档插入成功', 'success');
+        document.getElementById('insert-doc-id').value = '';
+        document.getElementById('insert-doc-vector').value = '';
+        document.getElementById('insert-doc-fields').value = '';
+    } catch (e) { showToast('插入失败: ' + e.message, 'error'); }
+    finally { hideLoading(); }
+}
+
+// ================================================================
+//  初始化
+// ================================================================
+function init() {
+    // 连接按钮
+    document.getElementById('connect-btn').onclick = () => showModal('connect-modal');
+    document.getElementById('settings-btn').onclick = () => showModal('connect-modal');
+    document.getElementById('modal-connect-btn').onclick = doConnect;
+
+    // 回车提交连接
+    ['input-api-key', 'input-endpoint'].forEach(id => {
+        document.getElementById(id).addEventListener('keypress', e => {
+            if (e.key === 'Enter') doConnect();
+        });
+    });
+
+    // 标签页切换
+    document.querySelectorAll('.tab').forEach(tab => {
+        tab.addEventListener('click', () => {
+            if (!tab.disabled) switchTab(tab.dataset.tab);
+        });
+    });
+
+    // 集合搜索
+    document.getElementById('collection-search').addEventListener('input', e => {
+        state.collectionFilter = e.target.value;
+        renderCollectionList();
+    });
+
+    // 点击 modal 背景关闭
+    document.getElementById('connect-modal').addEventListener('click', e => {
+        if (e.target.id === 'connect-modal') hideModal('connect-modal');
+    });
+
+    // 检查状态
+    checkStatus();
+}
+
+document.addEventListener('DOMContentLoaded', init);
+</script>
+</body>
+</html>
