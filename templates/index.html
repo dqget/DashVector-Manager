@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>DashVector 可视化工具</title>
+    <title>DashVector-Manager</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <style>
         /* ==================== 基础重置 ==================== */
@@ -122,9 +122,69 @@
             transition: border-color 0.2s;
         }
         .sidebar-search:focus { border-color: var(--primary); }
-        .collection-list {
+
+        /* ---- 连接列表（树形） ---- */
+        .connection-list {
             flex: 1; overflow-y: auto; padding: 8px;
         }
+        .connection-item {
+            display: flex; align-items: center; gap: 8px;
+            padding: 8px 10px; border-radius: var(--radius-sm);
+            cursor: pointer; transition: background 0.15s;
+        }
+        .connection-item:hover { background: var(--primary-light); }
+        .connection-item.active { background: var(--primary-light); }
+        .tree-caret {
+            width: 12px; flex-shrink: 0;
+            font-size: 10px; color: var(--text-muted);
+            text-align: center; transition: transform 0.15s;
+        }
+        .tree-caret.expanded { transform: rotate(90deg); }
+        .connection-dot {
+            width: 8px; height: 8px; border-radius: 50%;
+            background: var(--border); flex-shrink: 0;
+        }
+        .connection-dot.on {
+            background: var(--success);
+            box-shadow: 0 0 0 3px var(--success-light);
+        }
+        .connection-info { flex: 1; min-width: 0; }
+        .connection-name {
+            font-size: 13px; font-weight: 500;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        .connection-item.active .connection-name { color: var(--primary); font-weight: 600; }
+        .connection-endpoint {
+            font-size: 11px; color: var(--text-muted);
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        .connection-actions { display: flex; gap: 2px; flex-shrink: 0; }
+        .icon-btn {
+            background: none; border: none; cursor: pointer;
+            padding: 3px 5px; font-size: 12px; line-height: 1;
+            border-radius: 4px; color: var(--text-muted);
+            opacity: 0; transition: opacity 0.15s, background 0.15s, color 0.15s;
+            font-family: inherit;
+        }
+        .connection-item:hover .icon-btn { opacity: 1; }
+        .icon-btn:hover { background: rgba(0,0,0,0.08); color: var(--text); }
+        .icon-btn.danger:hover { background: var(--error-light); color: var(--error); }
+
+        /* ---- 活跃连接下的 Collections 子树 ---- */
+        .collection-section {
+            margin: 2px 0 6px 17px;
+            padding-left: 10px;
+            border-left: 2px solid var(--border-light);
+        }
+        .collection-section-title {
+            font-size: 11px; font-weight: 600; color: var(--text-muted);
+            text-transform: uppercase; letter-spacing: 0.5px;
+            padding: 6px 0 2px;
+        }
+        .collection-section .sidebar-search {
+            padding: 6px 10px; font-size: 12px; margin: 4px 0;
+        }
+        .collection-list { padding: 2px 0; }
         .collection-item {
             display: flex; align-items: center; gap: 8px;
             padding: 10px 12px; border-radius: var(--radius-sm);
@@ -300,6 +360,43 @@
             display: flex; justify-content: flex-end; gap: 8px;
         }
 
+        /* ---- 二次确认弹窗 ---- */
+        .modal-overlay.show { animation: overlayFade 0.2s ease; }
+        @keyframes overlayFade { from { opacity: 0; } to { opacity: 1; } }
+        .confirm-modal {
+            width: 380px; text-align: center;
+            animation: confirmIn 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+        @keyframes confirmIn {
+            from { opacity: 0; transform: scale(0.88) translateY(16px); }
+            to { opacity: 1; transform: scale(1) translateY(0); }
+        }
+        .confirm-body { padding: 28px 28px 6px; }
+        .confirm-icon {
+            width: 52px; height: 52px; margin: 0 auto 14px;
+            border-radius: 50%; font-size: 24px; line-height: 52px;
+            background: var(--error-light); color: var(--error);
+            animation: iconPop 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) 0.08s backwards;
+        }
+        @keyframes iconPop { from { transform: scale(0); } to { transform: scale(1); } }
+        .confirm-title { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
+        .confirm-message {
+            font-size: 13px; color: var(--text-secondary);
+            line-height: 1.7; word-break: break-all;
+        }
+        .confirm-message b { color: var(--text); font-weight: 600; }
+        .confirm-message .confirm-warn { color: var(--error); }
+        .confirm-footer {
+            padding: 20px 24px 24px;
+            display: flex; gap: 10px;
+        }
+        .confirm-footer .btn { flex: 1; padding: 9px 16px; font-size: 14px; }
+        @media (max-width: 480px) {
+            .confirm-modal { width: auto; margin: 0 16px; }
+            .confirm-footer { flex-direction: column-reverse; }
+            .confirm-footer .btn { width: 100%; }
+        }
+
         /* ---- Toast ---- */
         .toast-container {
             position: fixed; top: 70px; right: 24px; z-index: 2000;
@@ -360,14 +457,38 @@
         .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
         @media (max-width: 1024px) { .grid-2 { grid-template-columns: 1fr; } }
 
-        /* ---- JSON 显示 ---- */
+        /* ---- JSON 显示（语法高亮 + 折叠查看器） ---- */
         .json-view {
             background: #1e1e2e; color: #cdd6f4;
             padding: 16px; border-radius: var(--radius-sm);
             font-family: var(--mono); font-size: 12px;
-            overflow-x: auto; line-height: 1.6;
+            line-height: 1.6;
             max-height: 400px; overflow-y: auto;
+            white-space: pre-wrap;      /* 长字符串自动换行 */
+            word-break: break-all;
+            overflow-x: hidden;
         }
+        /* 语法高亮配色（沿用深色代码块风格） */
+        .json-key { color: #89b4fa; }
+        .json-string { color: #a6e3a1; }
+        .json-number { color: #fab387; }
+        .json-bool { color: #cba6f7; }
+        .json-null { color: #cba6f7; font-style: italic; }
+        .json-punct, .json-brace { color: #9399b2; }
+        /* 折叠/展开：箭头悬挂在左侧留白槽内 */
+        .json-toggle {
+            display: inline-block; width: 14px; margin-left: -14px;
+            color: #6c7086; cursor: pointer; user-select: none;
+            text-align: center;
+        }
+        .json-toggle:hover { color: #cdd6f4; }
+        .json-ellipsis { display: none; color: #6c7086; cursor: pointer; user-select: none; }
+        .json-ellipsis:hover { color: #cdd6f4; }
+        /* 每级 2 字符缩进（等宽字体下 ch 单位精确对齐） */
+        .json-block { padding-left: 2ch; }
+        .json-node.collapsed > .json-block,
+        .json-node.collapsed > .json-close { display: none; }
+        .json-node.collapsed > .json-line .json-ellipsis { display: inline; }
 
         /* ---- 图表容器 ---- */
         .chart-container {
@@ -404,14 +525,13 @@
     <header class="header">
         <div class="header-left">
             <div class="header-logo">D</div>
-            <span class="header-title">DashVector 可视化工具</span>
+            <span class="header-title">DashVector-Manager</span>
         </div>
         <div class="header-right">
             <div id="connection-badge" class="connection-badge disconnected">
                 <span class="status-dot"></span>
                 <span id="connection-text">未连接</span>
             </div>
-            <button class="btn btn-secondary btn-sm" id="settings-btn">设置</button>
         </div>
     </header>
 
@@ -420,20 +540,16 @@
         <!-- 侧边栏 -->
         <aside class="sidebar">
             <div class="sidebar-section">
-                <button class="btn btn-primary" style="width:100%" id="connect-btn">
-                    连接 DashVector
+                <button class="btn btn-primary" style="width:100%" id="add-connection-btn">
+                    ＋ 添加连接
                 </button>
-            </div>
-            <div class="sidebar-section">
-                <h3>搜索集合</h3>
-                <input type="text" class="sidebar-search" id="collection-search" placeholder="搜索集合名称...">
             </div>
             <div style="flex:1; display:flex; flex-direction:column; overflow:hidden;">
                 <div class="sidebar-section" style="padding-bottom:8px; border-bottom:none;">
-                    <h3>Collections</h3>
+                    <h3>连接列表</h3>
                 </div>
-                <div class="collection-list" id="collection-list">
-                    <div class="sidebar-empty">连接后显示集合列表</div>
+                <div class="connection-list" id="connection-list">
+                    <div class="sidebar-empty">加载中...</div>
                 </div>
             </div>
         </aside>
@@ -454,14 +570,19 @@
     </div>
 </div>
 
-<!-- ==================== 连接弹窗 ==================== -->
+<!-- ==================== 添加连接弹窗 ==================== -->
 <div class="modal-overlay" id="connect-modal">
     <div class="modal">
         <div class="modal-header">
-            <span class="modal-title">连接 DashVector</span>
+            <span class="modal-title">添加连接</span>
             <button class="modal-close" onclick="hideModal('connect-modal')">&times;</button>
         </div>
         <div class="modal-body">
+            <div class="form-group">
+                <label class="form-label">连接名称</label>
+                <input type="text" class="form-input" id="input-conn-name" placeholder="如: 生产环境、测试库">
+                <div class="form-hint">用于在连接列表中区分不同的 DashVector 实例</div>
+            </div>
             <div class="form-group">
                 <label class="form-label">API Key</label>
                 <input type="password" class="form-input" id="input-api-key" placeholder="输入你的 DashVector API Key">
@@ -475,7 +596,23 @@
         </div>
         <div class="modal-footer">
             <button class="btn btn-secondary" onclick="hideModal('connect-modal')">取消</button>
-            <button class="btn btn-primary" id="modal-connect-btn">连接</button>
+            <button class="btn btn-secondary" id="modal-test-btn">测试连接</button>
+            <button class="btn btn-primary" id="modal-save-btn">保存</button>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== 二次确认弹窗 ==================== -->
+<div class="modal-overlay" id="confirm-modal">
+    <div class="modal confirm-modal">
+        <div class="confirm-body">
+            <div class="confirm-icon" id="confirm-icon">⚠</div>
+            <div class="confirm-title" id="confirm-title">确认操作</div>
+            <div class="confirm-message" id="confirm-message"></div>
+        </div>
+        <div class="confirm-footer">
+            <button class="btn btn-secondary" id="confirm-cancel-btn">取消</button>
+            <button class="btn btn-danger" id="confirm-ok-btn">确认</button>
         </div>
     </div>
 </div>
@@ -493,9 +630,12 @@
 // ================================================================
 const state = {
     connected: false,
+    activeConnection: null,   // 当前连接的本地保存连接名称
+    savedConnections: [],     // 本地保存的连接列表
     endpoint: null,
     collections: [],
     collectionFilter: '',
+    collectionsExpanded: true,   // 活跃连接的 Collections 子树是否展开
     selectedCollection: null,
     collectionInfo: null,
     collectionStats: null,
@@ -559,6 +699,40 @@ function hideLoading() {
 function showModal(id) { document.getElementById(id).classList.add('show'); }
 function hideModal(id) { document.getElementById(id).classList.remove('show'); }
 
+// 通用二次确认弹窗（Promise 化，替代原生 confirm）
+// Esc 取消；回车/空格跟随焦点按钮的原生行为——危险操作默认聚焦"取消"，避免回车误确认
+function showConfirm({ title = '确认操作', message = '', confirmText = '确认', cancelText = '取消', danger = true, icon = '⚠' } = {}) {
+    return new Promise(resolve => {
+        const modal = document.getElementById('confirm-modal');
+        const okBtn = document.getElementById('confirm-ok-btn');
+        const cancelBtn = document.getElementById('confirm-cancel-btn');
+        document.getElementById('confirm-icon').textContent = icon;
+        document.getElementById('confirm-title').textContent = title;
+        document.getElementById('confirm-message').innerHTML = message;
+        okBtn.textContent = confirmText;
+        okBtn.className = 'btn ' + (danger ? 'btn-danger' : 'btn-primary');
+        cancelBtn.textContent = cancelText;
+        showModal('confirm-modal');
+
+        const cleanup = result => {
+            hideModal('confirm-modal');
+            okBtn.onclick = null;
+            cancelBtn.onclick = null;
+            modal.onclick = null;
+            document.removeEventListener('keydown', onKey);
+            resolve(result);
+        };
+        const onKey = e => {
+            if (e.key === 'Escape') cleanup(false);
+        };
+        okBtn.onclick = () => cleanup(true);
+        cancelBtn.onclick = () => cleanup(false);
+        modal.onclick = e => { if (e.target === modal) cleanup(false); };
+        document.addEventListener('keydown', onKey);
+        (danger ? cancelBtn : okBtn).focus();
+    });
+}
+
 function escapeHtml(str) {
     if (str === null || str === undefined) return '';
     const div = document.createElement('div');
@@ -570,6 +744,87 @@ function formatJson(obj) {
     try {
         return JSON.stringify(obj, null, 2);
     } catch { return String(obj); }
+}
+
+// ================================================================
+//  JSON 查看器 - 缩进排版 / 语法高亮 / 折叠展开
+// ================================================================
+
+function jsonPrimitiveHtml(value) {
+    if (value === null) return '<span class="json-null">null</span>';
+    switch (typeof value) {
+        case 'string':  return '<span class="json-string">"' + escapeHtml(value) + '"</span>';
+        case 'number':  return '<span class="json-number">' + escapeHtml(String(value)) + '</span>';
+        case 'boolean': return '<span class="json-bool">' + value + '</span>';
+        default:        return '<span class="json-string">"' + escapeHtml(String(value)) + '"</span>';
+    }
+}
+
+function renderJsonValue(value, keyHtml, isLast) {
+    const comma = isLast ? '' : '<span class="json-punct">,</span>';
+    const isObj = value !== null && typeof value === 'object';
+
+    // 基本类型：单行
+    if (!isObj) {
+        return '<div class="json-line">' + keyHtml + jsonPrimitiveHtml(value) + comma + '</div>';
+    }
+
+    // 纯基本类型数组：紧凑单行展示（超长自动换行）
+    if (Array.isArray(value) && value.every(v => v === null || typeof v !== 'object')) {
+        const items = value.map(v => jsonPrimitiveHtml(v)).join('<span class="json-punct">, </span>');
+        return '<div class="json-line">' + keyHtml +
+            '<span class="json-brace">[</span>' + items + '<span class="json-brace">]</span>' + comma + '</div>';
+    }
+
+    // 对象 / 含对象的数组：多行 + 可折叠
+    const entries = Array.isArray(value)
+        ? value.map((v, i) => [String(i), v])
+        : Object.keys(value).map(k => [k, value[k]]);
+
+    const open = Array.isArray(value) ? '[' : '{';
+    const close = Array.isArray(value) ? ']' : '}';
+    const countText = Array.isArray(value) ? value.length + ' 项' : entries.length + ' 键';
+
+    // 空对象 / 空数组：单行
+    if (entries.length === 0) {
+        return '<div class="json-line">' + keyHtml +
+            '<span class="json-brace">' + open + close + '</span>' + comma + '</div>';
+    }
+
+    let html = '<div class="json-node">' +
+        '<div class="json-line">' +
+        '<span class="json-toggle" onclick="toggleJsonNode(this)">▾</span>' +
+        keyHtml +
+        '<span class="json-brace">' + open + '</span>' +
+        '<span class="json-ellipsis" onclick="toggleJsonNode(this)">… ' + countText + ' ' + close + comma + '</span>' +
+        '</div>' +
+        '<div class="json-block">';
+    entries.forEach(function (entry, idx) {
+        const childKey = '<span class="json-key">"' + escapeHtml(entry[0]) + '"</span><span class="json-punct">: </span>';
+        html += renderJsonValue(entry[1], childKey, idx === entries.length - 1);
+    });
+    html += '</div>' +
+        '<div class="json-line json-close"><span class="json-brace">' + close + '</span>' + comma + '</div>' +
+        '</div>';
+    return html;
+}
+
+function renderJsonViewer(data) {
+    try {
+        return renderJsonValue(data, '', true);
+    } catch (e) {
+        return '<div class="json-line">' + escapeHtml(formatJson(data)) + '</div>';
+    }
+}
+
+function toggleJsonNode(el) {
+    const node = el.closest('.json-node');
+    if (!node) return;
+    const collapsed = node.classList.toggle('collapsed');
+    // 箭头随折叠状态切换方向（▾ 展开 / ▸ 收起）
+    const firstLine = node.querySelector('.json-line');
+    const arrow = firstLine && firstLine.querySelector('.json-toggle');
+    if (arrow) arrow.textContent = collapsed ? '▸' : '▾';
 }
 
 function truncate(str, maxLen) {
@@ -599,9 +854,12 @@ async function checkStatus() {
         const data = await apiCall('GET', '/api/status');
         state.connected = data.connected;
         state.endpoint = data.endpoint;
+        state.activeConnection = data.connection_name || null;
         updateConnectionUI();
+        await loadSavedConnections();
 
         if (data.connected) {
+            enableTabs();
             await loadCollections();
         } else if (!data.dashvector_available) {
             document.getElementById('tab-content').innerHTML = `
@@ -618,7 +876,124 @@ async function checkStatus() {
     }
 }
 
-async function doConnect() {
+async function loadSavedConnections() {
+    try {
+        const data = await apiCall('GET', '/api/connections');
+        state.savedConnections = data.connections || [];
+    } catch (e) {
+        state.savedConnections = [];
+        showToast('加载连接列表失败: ' + e.message, 'error');
+    }
+    renderSidebar();
+}
+
+// 点击连接项：已激活则收起/展开 Collections 子树，否则连接该 DashVector
+// （后端全局仅一个连接，连接新实例时自动断开其他）
+async function connectSaved(idx) {
+    const conn = state.savedConnections[idx];
+    if (!conn) return;
+    const name = conn.name;
+    if (state.connected && state.activeConnection === name) {
+        state.collectionsExpanded = !state.collectionsExpanded;
+        renderSidebar();
+        return;
+    }
+    showLoading(`正在连接 ${name}...`);
+
+    try {
+        const data = await apiCall('POST', '/api/connect', { name });
+        state.connected = true;
+        state.activeConnection = name;
+        state.endpoint = data.endpoint;
+        state.collections = data.collections || [];
+        state.selectedCollection = null;
+        state.collectionInfo = null;
+        state.collectionStats = null;
+        state.collectionFilter = '';
+        state.collectionsExpanded = true;
+        updateConnectionUI();
+        renderSidebar();
+        enableTabs();
+        selectFirstCollection();
+        showToast(`已连接: ${name}`, 'success');
+    } catch (e) {
+        showToast('连接失败: ' + e.message, 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+async function deleteSavedConnection(idx) {
+    const conn = state.savedConnections[idx];
+    if (!conn) return;
+    const name = conn.name;
+    const isActive = state.connected && state.activeConnection === name;
+    const ok = await showConfirm({
+        title: '删除连接',
+        message: `确定要删除连接 <b>${escapeHtml(name)}</b> 吗？` +
+            (isActive ? '<br><span class="confirm-warn">该连接正在使用中，删除后将自动断开。</span>' : '') +
+            '<br>删除后需重新添加才能再次连接。',
+        confirmText: '删除'
+    });
+    if (!ok) return;
+    showLoading('删除中...');
+    try {
+        await apiCall('DELETE', `/api/connections/${encodeURIComponent(name)}`);
+        showToast(`连接 ${name} 已删除`, 'success');
+        // 删除的是当前活跃连接：后端已同步断开
+        if (isActive) {
+            state.connected = false;
+            state.activeConnection = null;
+            state.endpoint = null;
+            state.collections = [];
+            state.selectedCollection = null;
+            state.collectionInfo = null;
+            state.collectionStats = null;
+            updateConnectionUI();
+            disableTabs();
+            showEmptyState();
+        }
+        await loadSavedConnections();
+    } catch (e) {
+        showToast('删除失败: ' + e.message, 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+// 保存新连接（弹窗）
+async function saveConnection() {
+    const name = document.getElementById('input-conn-name').value.trim();
+    const apiKey = document.getElementById('input-api-key').value.trim();
+    const endpoint = document.getElementById('input-endpoint').value.trim();
+    const errEl = document.getElementById('connect-error');
+
+    if (!name || !apiKey || !endpoint) {
+        errEl.textContent = '连接名称、API Key 和 Endpoint 不能为空';
+        errEl.style.display = 'block';
+        return;
+    }
+    errEl.style.display = 'none';
+    showLoading('保存中...');
+
+    try {
+        await apiCall('POST', '/api/connections', { name, api_key: apiKey, endpoint });
+        hideModal('connect-modal');
+        showToast(`连接 ${name} 已保存`, 'success');
+        ['input-conn-name', 'input-api-key', 'input-endpoint'].forEach(id => {
+            document.getElementById(id).value = '';
+        });
+        await loadSavedConnections();
+    } catch (e) {
+        errEl.textContent = e.message;
+        errEl.style.display = 'block';
+    } finally {
+        hideLoading();
+    }
+}
+
+// 测试弹窗中输入的凭据（未保存前）
+async function testConnectionInputs() {
     const apiKey = document.getElementById('input-api-key').value.trim();
     const endpoint = document.getElementById('input-endpoint').value.trim();
     const errEl = document.getElementById('connect-error');
@@ -629,62 +1004,29 @@ async function doConnect() {
         return;
     }
     errEl.style.display = 'none';
-    showLoading('正在连接...');
+    showLoading('测试连接中...');
 
     try {
-        const data = await apiCall('POST', '/api/connect', { api_key: apiKey, endpoint });
-        state.connected = true;
-        state.endpoint = data.endpoint;
-        state.collections = data.collections || [];
-        updateConnectionUI();
-        renderCollectionList();
-        enableTabs();
-        selectFirstCollection();
-        hideModal('connect-modal');
-        showToast('连接成功', 'success');
-        renderTab();
+        await apiCall('POST', '/api/connections/test', { api_key: apiKey, endpoint });
+        showToast('连接测试成功', 'success');
     } catch (e) {
         errEl.textContent = e.message;
         errEl.style.display = 'block';
-        showToast('连接失败: ' + e.message, 'error');
     } finally {
         hideLoading();
-    }
-}
-
-async function doDisconnect() {
-    try {
-        await apiCall('POST', '/api/disconnect');
-        state.connected = false;
-        state.endpoint = null;
-        state.collections = [];
-        state.selectedCollection = null;
-        state.collectionInfo = null;
-        updateConnectionUI();
-        renderCollectionList();
-        disableTabs();
-        showEmptyState();
-        showToast('已断开连接', 'info');
-    } catch (e) {
-        showToast('断开失败: ' + e.message, 'error');
     }
 }
 
 function updateConnectionUI() {
     const badge = document.getElementById('connection-badge');
     const text = document.getElementById('connection-text');
-    const connectBtn = document.getElementById('connect-btn');
 
     if (state.connected) {
         badge.className = 'connection-badge connected';
-        text.textContent = state.endpoint || '已连接';
-        connectBtn.textContent = '断开连接';
-        connectBtn.onclick = doDisconnect;
+        text.textContent = state.activeConnection || state.endpoint || '已连接';
     } else {
         badge.className = 'connection-badge disconnected';
         text.textContent = '未连接';
-        connectBtn.textContent = '连接 DashVector';
-        connectBtn.onclick = () => showModal('connect-modal');
     }
 }
 
@@ -705,20 +1047,70 @@ function showEmptyState() {
 }
 
 // ================================================================
-//  集合管理
+//  侧边栏：连接列表 + Collections 树形渲染
 // ================================================================
 async function loadCollections() {
     try {
         const data = await apiCall('GET', '/api/collections');
         state.collections = data.collections || [];
-        renderCollectionList();
+        renderSidebar();
     } catch (e) {
         showToast('加载集合列表失败: ' + e.message, 'error');
     }
 }
 
-function renderCollectionList() {
+function renderSidebar() {
+    const list = document.getElementById('connection-list');
+    if (!list) return;
+
+    if (state.savedConnections.length === 0) {
+        list.innerHTML = '<div class="sidebar-empty">暂无保存的连接<br>点击"添加连接"开始</div>';
+        return;
+    }
+
+    // 用索引传参，避免名称中含引号时破坏内联 JS
+    list.innerHTML = state.savedConnections.map((conn, idx) => {
+        const isActive = state.connected && state.activeConnection === conn.name;
+        let html = `
+            <div class="connection-item ${isActive ? 'active' : ''}"
+                 onclick="connectSaved(${idx})"
+                 title="${escapeHtml(conn.endpoint)}">
+                <span class="tree-caret ${isActive ? (state.collectionsExpanded ? 'expanded' : '') : ''}">${isActive ? '▸' : ''}</span>
+                <span class="connection-dot ${isActive ? 'on' : ''}"></span>
+                <div class="connection-info">
+                    <div class="connection-name">${escapeHtml(conn.name)}</div>
+                    <div class="connection-endpoint">${escapeHtml(conn.endpoint)}</div>
+                </div>
+                <div class="connection-actions">
+                    <button class="icon-btn danger" title="删除连接" onclick="event.stopPropagation(); deleteSavedConnection(${idx})">✕</button>
+                </div>
+            </div>`;
+        // 活跃连接下展开 Collections 子树（含搜索）
+        if (isActive && state.collectionsExpanded) {
+            html += `
+            <div class="collection-section">
+                <div class="collection-section-title">Collections (${state.collections.length})</div>
+                <input type="text" class="sidebar-search" placeholder="搜索集合名称..."
+                       value="${escapeHtml(state.collectionFilter)}"
+                       oninput="onCollectionSearch(this.value)">
+                <div class="collection-list" id="collection-list"></div>
+            </div>`;
+        }
+        return html;
+    }).join('');
+
+    renderCollectionItems();
+}
+
+function onCollectionSearch(value) {
+    state.collectionFilter = value;
+    renderCollectionItems();
+}
+
+function renderCollectionItems() {
     const list = document.getElementById('collection-list');
+    if (!list) return;
+
     const filter = state.collectionFilter.toLowerCase();
     const filtered = state.collections.filter(c =>
         String(c).toLowerCase().includes(filter)
@@ -749,7 +1141,7 @@ function selectFirstCollection() {
 
 async function selectCollection(name) {
     state.selectedCollection = name;
-    renderCollectionList();
+    renderCollectionItems();
     showLoading('加载集合信息...');
 
     try {
@@ -816,7 +1208,8 @@ function renderOverview() {
     const metric = info.metric || info.distance_metric || '-';
     const status = info.status || stats.status || '-';
     const docCount = stats.doc_count ?? stats.total_doc_count ?? info.doc_count ?? '-';
-    const createdAt = info.create_time || info.created_at || info.ctime || '-';
+    const dtype = info.dtype || '-';
+    // 注：SDK 的 CollectionInfo/CollectionStats 不提供创建时间，改展示数据类型
 
     const metricTag = (m) => {
         const cls = m === 'cosine' ? 'tag-blue' : m === 'dotproduct' ? 'tag-orange' : 'tag-green';
@@ -824,7 +1217,10 @@ function renderOverview() {
     };
 
     const statusTag = (s) => {
-        const cls = s === 'RUNNING' || s === 'ACTIVE' || s === 'OK' ? 'tag-green' : 'tag-gray';
+        // DashVector 状态：SERVING / INITIALIZED / DROPPING / ERROR
+        let cls = 'tag-gray';
+        if (s === 'SERVING' || s === 'RUNNING' || s === 'ACTIVE' || s === 'OK') cls = 'tag-green';
+        else if (s === 'INITIALIZED') cls = 'tag-orange';
         return `<span class="tag ${cls}">${escapeHtml(s)}</span>`;
     };
 
@@ -851,8 +1247,10 @@ function renderOverview() {
                 <div class="stat-value" style="font-size:20px">${statusTag(status)}</div>
             </div>
             <div class="stat-card">
-                <div class="stat-label">创建时间</div>
-                <div class="stat-value" style="font-size:14px">${escapeHtml(String(createdAt))}</div>
+                <div class="stat-label">数据类型</div>
+                <div class="stat-value" style="font-size:20px">
+                    <span class="tag tag-blue">${escapeHtml(String(dtype))}</span>
+                </div>
             </div>
         </div>
 
@@ -860,13 +1258,13 @@ function renderOverview() {
             <div class="card">
                 <div class="card-header"><span class="card-title">集合详情</span></div>
                 <div class="card-body">
-                    <div id="info-json" class="json-view">${escapeHtml(formatJson(info))}</div>
+                    <div id="info-json" class="json-view">${renderJsonViewer(info)}</div>
                 </div>
             </div>
             <div class="card">
                 <div class="card-header"><span class="card-title">统计信息</span></div>
                 <div class="card-body">
-                    <div id="stats-json" class="json-view">${escapeHtml(formatJson(stats))}</div>
+                    <div id="stats-json" class="json-view">${renderJsonViewer(stats)}</div>
                 </div>
             </div>
         </div>
@@ -989,7 +1387,12 @@ function toggleDocDetail(index) {
 }
 
 async function deleteDoc(id) {
-    if (!confirm(`确认删除文档 ${id}?`)) return;
+    const ok = await showConfirm({
+        title: '删除文档',
+        message: `确定要删除文档 <b>${escapeHtml(id)}</b> 吗？<br><span class="confirm-warn">此操作不可恢复！</span>`,
+        confirmText: '删除'
+    });
+    if (!ok) return;
     showLoading('删除中...');
     try {
         await apiCall('DELETE', `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs`, { ids: [id] });
@@ -1515,12 +1918,16 @@ async function createCollection() {
 
 async function deleteCollection() {
     const name = document.getElementById('del-col-name').value;
-    if (!confirm(`确认删除集合 ${name}? 此操作不可恢复!`)) return;
     await deleteCollectionByName(name);
 }
 
 async function deleteCollectionByName(name) {
-    if (!confirm(`确认删除集合 ${name}? 此操作不可恢复!`)) return;
+    const ok = await showConfirm({
+        title: '删除集合',
+        message: `确定要删除集合 <b>${escapeHtml(name)}</b> 吗？<br><span class="confirm-warn">集合内的所有数据将被永久删除，此操作不可恢复！</span>`,
+        confirmText: '删除'
+    });
+    if (!ok) return;
     showLoading('删除中...');
     try {
         await apiCall('DELETE', `/api/collections/${encodeURIComponent(name)}`);
@@ -1580,15 +1987,15 @@ async function insertDocument() {
 //  初始化
 // ================================================================
 function init() {
-    // 连接按钮
-    document.getElementById('connect-btn').onclick = () => showModal('connect-modal');
-    document.getElementById('settings-btn').onclick = () => showModal('connect-modal');
-    document.getElementById('modal-connect-btn').onclick = doConnect;
+    // 添加连接
+    document.getElementById('add-connection-btn').onclick = () => showModal('connect-modal');
+    document.getElementById('modal-save-btn').onclick = saveConnection;
+    document.getElementById('modal-test-btn').onclick = testConnectionInputs;
 
-    // 回车提交连接
-    ['input-api-key', 'input-endpoint'].forEach(id => {
+    // 回车保存连接
+    ['input-conn-name', 'input-api-key', 'input-endpoint'].forEach(id => {
         document.getElementById(id).addEventListener('keypress', e => {
-            if (e.key === 'Enter') doConnect();
+            if (e.key === 'Enter') saveConnection();
         });
     });
 
@@ -1599,18 +2006,12 @@ function init() {
         });
     });
 
-    // 集合搜索
-    document.getElementById('collection-search').addEventListener('input', e => {
-        state.collectionFilter = e.target.value;
-        renderCollectionList();
-    });
-
     // 点击 modal 背景关闭
     document.getElementById('connect-modal').addEventListener('click', e => {
         if (e.target.id === 'connect-modal') hideModal('connect-modal');
     });
 
-    // 检查状态
+    // 检查状态并加载本地连接列表
     checkStatus();
 }
 

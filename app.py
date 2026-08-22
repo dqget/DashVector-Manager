@@ -6,7 +6,10 @@ DashVector 可视化工具 — Flask 后端
 """
 
 import json
+import os
 import random
+import sys
+import threading
 import traceback
 from flask import Flask, request, jsonify, render_template
 
@@ -50,10 +53,11 @@ def add_cors_headers(resp):
 # ============================================================
 
 class ConnectionState:
-    """管理 DashVector 客户端连接状态"""
+    """管理 DashVector 客户端连接状态（全局同时只允许一个活跃连接）"""
     client = None
     api_key = None
     endpoint = None
+    connection_name = None  # 当前连接对应的本地保存连接名称
 
 
 def get_client():
@@ -70,6 +74,81 @@ def require_client():
     if client is None:
         return None, (jsonify({'error': '未连接到 DashVector，请先连接'}), 401)
     return client, None
+
+
+def reset_connection():
+    """断开当前活跃连接"""
+    ConnectionState.client = None
+    ConnectionState.api_key = None
+    ConnectionState.endpoint = None
+    ConnectionState.connection_name = None
+
+
+# ============================================================
+#  本地连接配置存储（connections.json）
+# ============================================================
+
+def get_base_dir():
+    """应用根目录：PyInstaller 打包后取 exe 所在目录"""
+    if getattr(sys, 'frozen', False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+CONNECTIONS_FILE = os.path.join(get_base_dir(), 'connections.json')
+
+
+class ConnectionStore:
+    """管理本地保存的 DashVector 连接配置（name / api_key / endpoint）"""
+    _lock = threading.Lock()
+
+    @staticmethod
+    def load():
+        """读取全部连接配置，文件不存在或损坏时返回空列表"""
+        try:
+            with open(CONNECTIONS_FILE, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                return data if isinstance(data, list) else []
+        except (OSError, ValueError):
+            return []
+
+    @staticmethod
+    def save(connections):
+        with open(CONNECTIONS_FILE, 'w', encoding='utf-8') as f:
+            json.dump(connections, f, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def get(name):
+        """按名称查找连接配置"""
+        for conn in ConnectionStore.load():
+            if conn.get('name') == name:
+                return conn
+        return None
+
+    @staticmethod
+    def upsert(conn):
+        """添加连接（同名覆盖）"""
+        with ConnectionStore._lock:
+            connections = [c for c in ConnectionStore.load() if c.get('name') != conn['name']]
+            connections.append(conn)
+            ConnectionStore.save(connections)
+
+    @staticmethod
+    def delete(name):
+        """删除指定连接，返回剩余数量"""
+        with ConnectionStore._lock:
+            connections = [c for c in ConnectionStore.load() if c.get('name') != name]
+            ConnectionStore.save(connections)
+        return len(connections)
+
+
+def mask_api_key(key):
+    """API Key 脱敏展示"""
+    if not key:
+        return ''
+    if len(key) <= 8:
+        return '*' * len(key)
+    return key[:4] + '****' + key[-4:]
 
 
 # ============================================================
@@ -131,6 +210,7 @@ def to_jsonable(obj):
     """
     通用可序列化转换：
     - protobuf Message -> dict（json_format.MessageToDict）
+    - DashVector 包装对象（CollectionMeta/CollectionStats）-> dict（其 __dict__() 返回可序列化 dict）
     - numpy 数组/标量 -> list/float
     - 其他 -> str
     """
@@ -141,6 +221,21 @@ def to_jsonable(obj):
             return MessageToDict(obj, preserving_proto_field_name=True)
         except Exception:
             return str(obj)
+    # DashVector 包装对象：describe/stats 返回的 CollectionMeta/CollectionStats
+    # 定义了 __dict__() 方法返回可序列化 dict（普通对象的 __dict__ 是 dict 属性，不可调用）
+    dict_method = getattr(obj, '__dict__', None)
+    if callable(dict_method):
+        try:
+            return dict_method()
+        except Exception:
+            pass
+    # 兜底：__str__ 输出 JSON 字符串的包装对象（如 Group/Doc 等）
+    try:
+        parsed = json.loads(str(obj))
+        if isinstance(parsed, (dict, list)):
+            return parsed
+    except (TypeError, ValueError):
+        pass
     # numpy 数组和标量
     if NUMPY_AVAILABLE:
         if isinstance(obj, np.ndarray):
@@ -194,7 +289,87 @@ def index():
 
 
 # ============================================================
-#  路由 — 健康检查与连接管理
+#  路由 - 已保存连接管理
+# ============================================================
+
+@app.route('/api/connections', methods=['GET'])
+def list_saved_connections():
+    """列出本地保存的连接（API Key 脱敏，不返回明文）"""
+    connections = [{
+        'name': c.get('name', ''),
+        'endpoint': c.get('endpoint', ''),
+        'api_key_masked': mask_api_key(c.get('api_key', '')),
+        'connected': (ConnectionState.client is not None
+                      and ConnectionState.connection_name == c.get('name'))
+    } for c in ConnectionStore.load()]
+    return jsonify({'connections': connections})
+
+
+@app.route('/api/connections', methods=['POST'])
+def add_saved_connection():
+    """添加连接配置（同名覆盖）"""
+    data = request.get_json(force=True)
+    name = (data.get('name') or '').strip()
+    api_key = (data.get('api_key') or '').strip()
+    endpoint = (data.get('endpoint') or '').strip()
+
+    if not name or not api_key or not endpoint:
+        return jsonify({'error': '连接名称、API Key 和 Endpoint 不能为空'}), 400
+
+    ConnectionStore.upsert({'name': name, 'api_key': api_key, 'endpoint': endpoint})
+    return jsonify({'message': f'连接 {name} 已保存'})
+
+
+@app.route('/api/connections/<name>', methods=['DELETE'])
+def delete_saved_connection(name):
+    """删除已保存的连接；若为当前活跃连接则同时断开"""
+    if ConnectionStore.get(name) is None:
+        return jsonify({'error': f'连接 {name} 不存在'}), 404
+
+    ConnectionStore.delete(name)
+    if ConnectionState.connection_name == name and ConnectionState.client is not None:
+        reset_connection()
+    return jsonify({'message': f'连接 {name} 已删除'})
+
+
+@app.route('/api/connections/test', methods=['POST'])
+def test_saved_connection():
+    """测试连接是否可用（不影响当前活跃连接）"""
+    if not DASHVECTOR_AVAILABLE:
+        return jsonify({'error': 'dashvector SDK 未安装，请运行: pip install dashvector'}), 500
+
+    data = request.get_json(force=True)
+    name = (data.get('name') or '').strip()
+
+    if name:
+        # 按名称测试已保存的连接
+        conn = ConnectionStore.get(name)
+        if conn is None:
+            return jsonify({'error': f'连接 {name} 不存在'}), 404
+        api_key = conn.get('api_key', '')
+        endpoint = conn.get('endpoint', '')
+    else:
+        # 直接测试表单输入的凭据
+        api_key = (data.get('api_key') or '').strip()
+        endpoint = (data.get('endpoint') or '').strip()
+
+    if not api_key or not endpoint:
+        return jsonify({'error': 'API Key 和 Endpoint 不能为空'}), 400
+
+    try:
+        client = dashvector.Client(api_key=api_key, endpoint=endpoint)
+        resp = client.list()
+        ok, output = format_response(resp)
+        if ok:
+            return jsonify({'success': True, 'message': '连接成功'})
+        return jsonify({'error': f'连接失败: {output}'}), 400
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+
+# ============================================================
+#  路由 - 健康检查与连接管理
 # ============================================================
 
 @app.route('/api/health')
@@ -209,13 +384,29 @@ def health():
 
 @app.route('/api/connect', methods=['POST'])
 def connect():
-    """连接到 DashVector 服务"""
+    """
+    连接到 DashVector 服务。
+    支持两种方式：
+    - name: 使用本地保存的连接配置
+    - api_key + endpoint: 直接连接（兼容旧用法）
+    全局仅一个活跃连接，连接成功即自动替换（断开）旧连接。
+    """
     if not DASHVECTOR_AVAILABLE:
         return jsonify({'error': 'dashvector SDK 未安装，请运行: pip install dashvector'}), 500
 
     data = request.get_json(force=True)
-    api_key = (data.get('api_key') or '').strip()
-    endpoint = (data.get('endpoint') or '').strip()
+    name = (data.get('name') or '').strip()
+
+    if name:
+        conn = ConnectionStore.get(name)
+        if conn is None:
+            return jsonify({'error': f'连接 {name} 不存在'}), 404
+        api_key = conn.get('api_key', '')
+        endpoint = conn.get('endpoint', '')
+    else:
+        api_key = (data.get('api_key') or '').strip()
+        endpoint = (data.get('endpoint') or '').strip()
+        name = None
 
     if not api_key or not endpoint:
         return jsonify({'error': 'API Key 和 Endpoint 不能为空'}), 400
@@ -227,12 +418,15 @@ def connect():
         ok, output = format_response(resp)
 
         if ok:
+            # 覆盖全局唯一连接，旧连接随之断开
             ConnectionState.client = client
             ConnectionState.api_key = api_key
             ConnectionState.endpoint = endpoint
+            ConnectionState.connection_name = name
             collections = output if isinstance(output, list) else []
             return safe_jsonify({
                 'connected': True,
+                'connection_name': name,
                 'endpoint': endpoint,
                 'collections': collections
             })
@@ -246,9 +440,7 @@ def connect():
 @app.route('/api/disconnect', methods=['POST'])
 def disconnect():
     """断开连接"""
-    ConnectionState.client = None
-    ConnectionState.api_key = None
-    ConnectionState.endpoint = None
+    reset_connection()
     return jsonify({'disconnected': True})
 
 
@@ -258,6 +450,7 @@ def status():
     connected = ConnectionState.client is not None
     return jsonify({
         'connected': connected,
+        'connection_name': ConnectionState.connection_name if connected else None,
         'endpoint': ConnectionState.endpoint if connected else None,
         'dashvector_available': DASHVECTOR_AVAILABLE,
         'numpy_available': NUMPY_AVAILABLE
@@ -649,14 +842,51 @@ def generate_random_vector(dimension):
 
 
 # ============================================================
-#  启动
+# 启动 - pywebview 原生窗口
 # ============================================================
 
+def start_flask():
+    """在后台线程启动 Flask 服务"""
+    # 打包/桌面模式下必须关闭 debug 与 reloader，
+    # reloader 会拉起子进程导致 PyInstaller 打包后闪退
+    app.run(host='127.0.0.1', port=8899, debug=False)
+
+
+def wait_for_server(url, timeout=15):
+    """轮询等待 Flask 服务就绪，避免窗口先于服务打开导致白屏"""
+    import time
+    import urllib.request
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            urllib.request.urlopen(url, timeout=1)
+            return True
+        except Exception:
+            time.sleep(0.2)
+    return False
+
+
 if __name__ == '__main__':
+    import threading
+    import webview
+
+    threading.Thread(target=start_flask, daemon=True).start()
+
     print()
     print('=' * 60)
-    print('  DashVector 可视化工具')
-    print('  访问地址: http://localhost:8899')
+    print('  DashVector 可视化工具（原生窗口模式）')
     print('=' * 60)
     print()
-    app.run(host='0.0.0.0', port=8899, debug=True)
+
+    if wait_for_server('http://127.0.0.1:8899/api/health'):
+        # 关闭窗口即退出（Flask 线程为 daemon 线程，随主进程结束）
+        webview.create_window(
+            'DashVector 管理器',
+            'http://127.0.0.1:8899',
+            width=1280,
+            height=820,
+            min_size=(960, 640)
+        )
+        webview.start()
+    else:
+        print('Flask 服务启动失败，请检查端口 8899 是否被占用')
