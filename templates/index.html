@@ -570,11 +570,11 @@
     </div>
 </div>
 
-<!-- ==================== 添加连接弹窗 ==================== -->
+<!-- ==================== 添加/编辑连接弹窗 ==================== -->
 <div class="modal-overlay" id="connect-modal">
     <div class="modal">
         <div class="modal-header">
-            <span class="modal-title">添加连接</span>
+            <span class="modal-title" id="connect-modal-title">添加连接</span>
             <button class="modal-close" onclick="hideModal('connect-modal')">&times;</button>
         </div>
         <div class="modal-body">
@@ -586,6 +586,7 @@
             <div class="form-group">
                 <label class="form-label">API Key</label>
                 <input type="password" class="form-input" id="input-api-key" placeholder="输入你的 DashVector API Key">
+                <div class="form-hint" id="api-key-hint" style="display:none;">留空则保留已保存的 API Key</div>
             </div>
             <div class="form-group">
                 <label class="form-label">Endpoint</label>
@@ -632,6 +633,7 @@ const state = {
     connected: false,
     activeConnection: null,   // 当前连接的本地保存连接名称
     savedConnections: [],     // 本地保存的连接列表
+    editingConnection: null,  // 正在编辑的原连接名（null 表示添加模式）
     endpoint: null,
     collections: [],
     collectionFilter: '',
@@ -961,14 +963,56 @@ async function deleteSavedConnection(idx) {
     }
 }
 
-// 保存新连接（弹窗）
+// 将连接弹窗重置为"添加"模式
+function resetConnectModal() {
+    state.editingConnection = null;
+    document.getElementById('connect-modal-title').textContent = '添加连接';
+    document.getElementById('input-api-key').placeholder = '输入你的 DashVector API Key';
+    document.getElementById('api-key-hint').style.display = 'none';
+    document.getElementById('connect-error').style.display = 'none';
+    ['input-conn-name', 'input-api-key', 'input-endpoint'].forEach(id => {
+        document.getElementById(id).value = '';
+    });
+}
+
+// 编辑已保存的连接（侧栏 ✎ 按钮）
+// 活跃连接的凭据保存在内存中，编辑保存后需重新连接，因此先提示用户将断开
+async function editSavedConnection(idx) {
+    const conn = state.savedConnections[idx];
+    if (!conn) return;
+    const isActive = state.connected && state.activeConnection === conn.name;
+    if (isActive) {
+        const ok = await showConfirm({
+            title: '编辑连接',
+            message: `连接 <b>${escapeHtml(conn.name)}</b> 正在使用中。<br>` +
+                '<span class="confirm-warn">编辑并保存后将断开当前连接，需重新连接后才能继续使用。</span>',
+            confirmText: '断开并编辑',
+            icon: '✎'
+        });
+        if (!ok) return;
+    }
+    state.editingConnection = conn.name;
+    document.getElementById('connect-modal-title').textContent = '编辑连接';
+    document.getElementById('input-conn-name').value = conn.name;
+    document.getElementById('input-endpoint').value = conn.endpoint;
+    // API Key 仅脱敏返回，无法回填明文：留空表示沿用已保存的 Key
+    const apiKeyInput = document.getElementById('input-api-key');
+    apiKeyInput.value = '';
+    apiKeyInput.placeholder = `留空保留原 Key (${conn.api_key_masked})`;
+    document.getElementById('api-key-hint').style.display = 'block';
+    document.getElementById('connect-error').style.display = 'none';
+    showModal('connect-modal');
+}
+
+// 保存连接（弹窗，添加或编辑模式）
 async function saveConnection() {
     const name = document.getElementById('input-conn-name').value.trim();
     const apiKey = document.getElementById('input-api-key').value.trim();
     const endpoint = document.getElementById('input-endpoint').value.trim();
     const errEl = document.getElementById('connect-error');
+    const editing = state.editingConnection;   // 编辑模式下的原连接名
 
-    if (!name || !apiKey || !endpoint) {
+    if (!name || !endpoint || (!apiKey && !editing)) {
         errEl.textContent = '连接名称、API Key 和 Endpoint 不能为空';
         errEl.style.display = 'block';
         return;
@@ -977,12 +1021,31 @@ async function saveConnection() {
     showLoading('保存中...');
 
     try {
-        await apiCall('POST', '/api/connections', { name, api_key: apiKey, endpoint });
-        hideModal('connect-modal');
-        showToast(`连接 ${name} 已保存`, 'success');
-        ['input-conn-name', 'input-api-key', 'input-endpoint'].forEach(id => {
-            document.getElementById(id).value = '';
+        await apiCall('POST', '/api/connections', {
+            name,
+            api_key: apiKey,
+            endpoint,
+            original_name: editing || undefined
         });
+        hideModal('connect-modal');
+        showToast(editing ? `连接 ${name} 已更新` : `连接 ${name} 已保存`, 'success');
+        // 编辑的是活跃连接：后端凭据未同步更新，先断开（重命名场景后端已断开，这里兜底）
+        const wasActive = editing && state.connected && state.activeConnection === editing;
+        if (wasActive) {
+            try { await apiCall('POST', '/api/disconnect'); } catch (e) { /* 忽略 */ }
+            state.connected = false;
+            state.activeConnection = null;
+            state.endpoint = null;
+            state.collections = [];
+            state.selectedCollection = null;
+            state.collectionInfo = null;
+            state.collectionStats = null;
+            updateConnectionUI();
+            disableTabs();
+            showEmptyState();
+            showToast('原连接已断开，请重新连接', 'info');
+        }
+        resetConnectModal();
         await loadSavedConnections();
     } catch (e) {
         errEl.textContent = e.message;
@@ -992,14 +1055,14 @@ async function saveConnection() {
     }
 }
 
-// 测试弹窗中输入的凭据（未保存前）
+// 测试弹窗中输入的凭据（未保存前；编辑模式下 Key 留空则测试原连接凭据）
 async function testConnectionInputs() {
     const apiKey = document.getElementById('input-api-key').value.trim();
     const endpoint = document.getElementById('input-endpoint').value.trim();
     const errEl = document.getElementById('connect-error');
 
-    if (!apiKey || !endpoint) {
-        errEl.textContent = 'API Key 和 Endpoint 不能为空';
+    if (!endpoint || (!apiKey && !state.editingConnection)) {
+        errEl.textContent = !endpoint ? 'Endpoint 不能为空' : 'API Key 不能为空';
         errEl.style.display = 'block';
         return;
     }
@@ -1007,7 +1070,11 @@ async function testConnectionInputs() {
     showLoading('测试连接中...');
 
     try {
-        await apiCall('POST', '/api/connections/test', { api_key: apiKey, endpoint });
+        await apiCall('POST', '/api/connections/test', {
+            api_key: apiKey,
+            endpoint,
+            original_name: state.editingConnection || undefined
+        });
         showToast('连接测试成功', 'success');
     } catch (e) {
         errEl.textContent = e.message;
@@ -1082,6 +1149,7 @@ function renderSidebar() {
                     <div class="connection-endpoint">${escapeHtml(conn.endpoint)}</div>
                 </div>
                 <div class="connection-actions">
+                    <button class="icon-btn" title="编辑连接" onclick="event.stopPropagation(); editSavedConnection(${idx})">✎</button>
                     <button class="icon-btn danger" title="删除连接" onclick="event.stopPropagation(); deleteSavedConnection(${idx})">✕</button>
                 </div>
             </div>`;
@@ -1988,7 +2056,7 @@ async function insertDocument() {
 // ================================================================
 function init() {
     // 添加连接
-    document.getElementById('add-connection-btn').onclick = () => showModal('connect-modal');
+    document.getElementById('add-connection-btn').onclick = () => { resetConnectModal(); showModal('connect-modal'); };
     document.getElementById('modal-save-btn').onclick = saveConnection;
     document.getElementById('modal-test-btn').onclick = testConnectionInputs;
 

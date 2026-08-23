@@ -307,16 +307,33 @@ def list_saved_connections():
 
 @app.route('/api/connections', methods=['POST'])
 def add_saved_connection():
-    """添加连接配置（同名覆盖）"""
+    """添加/编辑连接配置（同名覆盖；编辑时携带 original_name）"""
     data = request.get_json(force=True)
     name = (data.get('name') or '').strip()
     api_key = (data.get('api_key') or '').strip()
     endpoint = (data.get('endpoint') or '').strip()
+    original_name = (data.get('original_name') or '').strip()
 
-    if not name or not api_key or not endpoint:
-        return jsonify({'error': '连接名称、API Key 和 Endpoint 不能为空'}), 400
+    if not name or not endpoint:
+        return jsonify({'error': '连接名称和 Endpoint 不能为空'}), 400
+
+    # 编辑模式下 API Key 可留空，沿用原连接已保存的 Key
+    if not api_key and original_name:
+        old = ConnectionStore.get(original_name)
+        if old:
+            api_key = old.get('api_key', '')
+
+    if not api_key:
+        return jsonify({'error': 'API Key 不能为空'}), 400
 
     ConnectionStore.upsert({'name': name, 'api_key': api_key, 'endpoint': endpoint})
+
+    # 编辑时重命名：删除旧配置；若旧连接正活跃则同步断开
+    if original_name and original_name != name:
+        ConnectionStore.delete(original_name)
+        if ConnectionState.connection_name == original_name and ConnectionState.client is not None:
+            reset_connection()
+
     return jsonify({'message': f'连接 {name} 已保存'})
 
 
@@ -352,6 +369,14 @@ def test_saved_connection():
         # 直接测试表单输入的凭据
         api_key = (data.get('api_key') or '').strip()
         endpoint = (data.get('endpoint') or '').strip()
+        # 编辑模式下 Key 可留空，沿用原连接已保存的 Key
+        if not api_key:
+            original_name = (data.get('original_name') or '').strip()
+            if original_name:
+                old = ConnectionStore.get(original_name)
+                if old:
+                    api_key = old.get('api_key', '')
+                    endpoint = endpoint or old.get('endpoint', '')
 
     if not api_key or not endpoint:
         return jsonify({'error': 'API Key 和 Endpoint 不能为空'}), 400
@@ -881,7 +906,7 @@ if __name__ == '__main__':
     if wait_for_server('http://127.0.0.1:8899/api/health'):
         # 关闭窗口即退出（Flask 线程为 daemon 线程，随主进程结束）
         webview.create_window(
-            'DashVector 管理器',
+            'DashVector-Manager',
             'http://127.0.0.1:8899',
             width=1280,
             height=820,

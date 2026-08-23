@@ -14,9 +14,11 @@ jobs:
           - os: windows-latest
             name: DashVector-Manager-Windows-x64
             sep: ';'
+            icon: assets/icon.ico
           - os: macos-14          # Apple Silicon (arm64)；要 Intel 版改用 macos-13
             name: DashVector-Manager-macOS-arm64
             sep: ':'
+            icon: assets/icon.icns
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -35,6 +37,7 @@ jobs:
           pyinstaller app.py
           --onefile --windowed
           --name DashVector-Manager
+          --icon "${{ matrix.icon }}"
           --add-data "templates${{ matrix.sep }}templates"
 
       - name: Upload artifact
