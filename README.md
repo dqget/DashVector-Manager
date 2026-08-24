@@ -43,3 +43,7 @@ Enter the API Key and Endpoint of your DashVector cluster in the page (available
 ├── requirements.txt       # Dependency list
 └── .gitignore
 ```
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

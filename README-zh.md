@@ -43,3 +43,7 @@ python app.py
 ├── requirements.txt       # 依赖清单
 └── .gitignore
 ```
+
+## 许可证
+
+本项目基于 [MIT 许可证](LICENSE) 开源。
