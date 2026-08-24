@@ -203,6 +203,45 @@
             padding: 40px 16px; font-size: 13px;
         }
 
+        /* ---- 侧边栏 Embedding 模型区 ---- */
+        .embedding-section {
+            flex-shrink: 0;
+            border-top: 1px solid var(--border-light);
+            border-bottom: none;
+            padding: 12px 16px;
+        }
+        .embedding-header {
+            display: flex; align-items: center; justify-content: space-between;
+        }
+        .embedding-header h3 { margin-bottom: 0; }
+        .embedding-header .icon-btn { opacity: 1; font-size: 14px; padding: 2px 6px; }
+        .embedding-list {
+            margin-top: 10px;
+            max-height: 180px;
+            overflow-y: auto;
+        }
+        .embedding-item {
+            display: flex; align-items: center; gap: 8px;
+            padding: 8px 10px; border-radius: var(--radius-sm);
+            transition: background 0.15s;
+        }
+        .embedding-item:hover { background: var(--primary-light); }
+        .embedding-item:hover .icon-btn { opacity: 1; }
+        .embedding-icon { font-size: 14px; opacity: 0.7; flex-shrink: 0; }
+        .embedding-info { flex: 1; min-width: 0; }
+        .embedding-name {
+            font-size: 13px; font-weight: 500;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        .embedding-meta {
+            font-size: 11px; color: var(--text-muted);
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        .embedding-empty {
+            text-align: center; color: var(--text-muted);
+            padding: 16px 8px; font-size: 12px; line-height: 1.6;
+        }
+
         /* ---- 内容区 ---- */
         .content {
             flex: 1; display: flex; flex-direction: column;
@@ -552,6 +591,17 @@
                     <div class="sidebar-empty">加载中...</div>
                 </div>
             </div>
+
+            <!-- Embedding 模型管理（全局配置，不依赖 DashVector 连接） -->
+            <div class="sidebar-section embedding-section">
+                <div class="embedding-header">
+                    <h3>Embedding 模型</h3>
+                    <button class="icon-btn" title="新增 Embedding 模型" id="add-embedding-btn">＋</button>
+                </div>
+                <div class="embedding-list" id="embedding-list">
+                    <div class="embedding-empty">暂无模型<br>点击 ＋ 新增</div>
+                </div>
+            </div>
         </aside>
 
         <!-- 内容区 -->
@@ -603,6 +653,56 @@
     </div>
 </div>
 
+<!-- ==================== 添加/编辑 Embedding 模型弹窗 ==================== -->
+<div class="modal-overlay" id="embedding-modal">
+    <div class="modal">
+        <div class="modal-header">
+            <span class="modal-title" id="embedding-modal-title">新增 Embedding 模型</span>
+            <button class="modal-close" onclick="hideModal('embedding-modal')">&times;</button>
+        </div>
+        <div class="modal-body">
+            <div class="form-group">
+                <label class="form-label">模型名称</label>
+                <input type="text" class="form-input" id="input-emb-name" placeholder="如: DashScope v3">
+                <div class="form-hint">用于在模型列表中区分不同的 Embedding 模型</div>
+            </div>
+            <div class="form-group">
+                <label class="form-label">提供商</label>
+                <select class="form-select" id="input-emb-provider" onchange="toggleEmbeddingBaseUrl()">
+                    <option value="dashscope">DashScope</option>
+                    <option value="openai">OpenAI 兼容</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label class="form-label">API Key</label>
+                <input type="password" class="form-input" id="input-emb-api-key" placeholder="输入 API Key">
+                <div class="form-hint" id="emb-api-key-hint" style="display:none;">留空则保留已保存的 API Key</div>
+            </div>
+            <div class="form-group">
+                <label class="form-label">模型 ID</label>
+                <input type="text" class="form-input" id="input-emb-model" placeholder="如: text-embedding-v3">
+                <div class="form-hint">常用: text-embedding-v3 / v4 (1024 维), text-embedding-v2 (1536 维)</div>
+            </div>
+            <div class="form-group">
+                <label class="form-label">向量维度</label>
+                <input type="number" class="form-input" id="input-emb-dim" placeholder="如: 1024" value="1024">
+                <div class="form-hint">模型默认输出维度（仅作记录）；文本搜索时会自动匹配目标集合的维度</div>
+            </div>
+            <div class="form-group" id="emb-base-url-group" style="display:none;">
+                <label class="form-label">Base URL</label>
+                <input type="text" class="form-input" id="input-emb-base-url" placeholder="如: https://api.openai.com/v1">
+                <div class="form-hint">任意 OpenAI 兼容服务的 API 基址</div>
+            </div>
+            <div id="embedding-error" style="display:none; color:var(--error); font-size:13px; margin-top:8px;"></div>
+        </div>
+        <div class="modal-footer">
+            <button class="btn btn-secondary" onclick="hideModal('embedding-modal')">取消</button>
+            <button class="btn btn-secondary" id="emb-test-btn">测试</button>
+            <button class="btn btn-primary" id="emb-save-btn">保存</button>
+        </div>
+    </div>
+</div>
+
 <!-- ==================== 二次确认弹窗 ==================== -->
 <div class="modal-overlay" id="confirm-modal">
     <div class="modal confirm-modal">
@@ -634,6 +734,8 @@ const state = {
     activeConnection: null,   // 当前连接的本地保存连接名称
     savedConnections: [],     // 本地保存的连接列表
     editingConnection: null,  // 正在编辑的原连接名（null 表示添加模式）
+    embeddingModels: [],      // 本地保存的 Embedding 模型列表
+    editingEmbedding: null,   // 正在编辑的原模型名（null 表示添加模式）
     endpoint: null,
     collections: [],
     collectionFilter: '',
@@ -1084,6 +1186,189 @@ async function testConnectionInputs() {
     }
 }
 
+// ================================================================
+//  Embedding 模型管理（全局配置，不依赖 DashVector 连接）
+// ================================================================
+async function loadEmbeddingModels() {
+    try {
+        const data = await apiCall('GET', '/api/embeddings');
+        state.embeddingModels = data.embeddings || [];
+    } catch (e) {
+        state.embeddingModels = [];
+        showToast('加载 Embedding 模型列表失败: ' + e.message, 'error');
+    }
+    renderEmbeddingModels();
+}
+
+function renderEmbeddingModels() {
+    const list = document.getElementById('embedding-list');
+    if (!list) return;
+
+    if (state.embeddingModels.length === 0) {
+        list.innerHTML = '<div class="embedding-empty">暂无模型<br>点击 ＋ 新增</div>';
+        return;
+    }
+
+    // 用索引传参，避免名称中含引号时破坏内联 JS
+    list.innerHTML = state.embeddingModels.map((m, idx) => `
+        <div class="embedding-item" title="${escapeHtml(m.model)}">
+            <span class="embedding-icon">🧠</span>
+            <div class="embedding-info">
+                <div class="embedding-name">${escapeHtml(m.name)}</div>
+                <div class="embedding-meta">${escapeHtml(m.model)} · ${m.dimension} 维 · ${m.provider === 'dashscope' ? 'DashScope' : 'OpenAI 兼容'}</div>
+            </div>
+            <div class="connection-actions">
+                <button class="icon-btn" title="编辑模型" onclick="editEmbeddingModel(${idx})">✎</button>
+                <button class="icon-btn danger" title="删除模型" onclick="deleteEmbeddingModel(${idx})">✕</button>
+            </div>
+        </div>`).join('');
+}
+
+// 提供商切换：仅 OpenAI 兼容需要填写 Base URL
+function toggleEmbeddingBaseUrl() {
+    const provider = document.getElementById('input-emb-provider').value;
+    document.getElementById('emb-base-url-group').style.display = provider === 'openai' ? 'block' : 'none';
+}
+
+// 将模型弹窗重置为"新增"模式
+function resetEmbeddingModal() {
+    state.editingEmbedding = null;
+    document.getElementById('embedding-modal-title').textContent = '新增 Embedding 模型';
+    document.getElementById('input-emb-provider').value = 'dashscope';
+    const apiKeyInput = document.getElementById('input-emb-api-key');
+    apiKeyInput.value = '';
+    apiKeyInput.placeholder = '输入 API Key';
+    document.getElementById('emb-api-key-hint').style.display = 'none';
+    ['input-emb-name', 'input-emb-model', 'input-emb-base-url'].forEach(id => {
+        document.getElementById(id).value = '';
+    });
+    document.getElementById('input-emb-dim').value = '1024';
+    document.getElementById('embedding-error').style.display = 'none';
+    toggleEmbeddingBaseUrl();
+}
+
+// 编辑已保存的模型（侧栏 ✎ 按钮）
+function editEmbeddingModel(idx) {
+    const m = state.embeddingModels[idx];
+    if (!m) return;
+    state.editingEmbedding = m.name;
+    document.getElementById('embedding-modal-title').textContent = '编辑 Embedding 模型';
+    document.getElementById('input-emb-name').value = m.name;
+    document.getElementById('input-emb-provider').value = m.provider;
+    document.getElementById('input-emb-model').value = m.model;
+    document.getElementById('input-emb-dim').value = m.dimension;
+    document.getElementById('input-emb-base-url').value = m.base_url || '';
+    // API Key 仅脱敏返回，无法回填明文：留空表示沿用已保存的 Key
+    const apiKeyInput = document.getElementById('input-emb-api-key');
+    apiKeyInput.value = '';
+    apiKeyInput.placeholder = `留空保留原 Key (${m.api_key_masked})`;
+    document.getElementById('emb-api-key-hint').style.display = 'block';
+    document.getElementById('embedding-error').style.display = 'none';
+    toggleEmbeddingBaseUrl();
+    showModal('embedding-modal');
+}
+
+// 保存模型（弹窗，添加或编辑模式）
+async function saveEmbeddingModel() {
+    const name = document.getElementById('input-emb-name').value.trim();
+    const provider = document.getElementById('input-emb-provider').value;
+    const apiKey = document.getElementById('input-emb-api-key').value.trim();
+    const model = document.getElementById('input-emb-model').value.trim();
+    const dim = parseInt(document.getElementById('input-emb-dim').value);
+    const baseUrl = document.getElementById('input-emb-base-url').value.trim();
+    const errEl = document.getElementById('embedding-error');
+    const editing = state.editingEmbedding;   // 编辑模式下的原模型名
+
+    if (!name || !model || (!apiKey && !editing) || !dim || dim <= 0 ||
+        (provider === 'openai' && !baseUrl)) {
+        errEl.textContent = !name ? '模型名称不能为空'
+            : !model ? '模型 ID 不能为空'
+            : (provider === 'openai' && !baseUrl) ? 'OpenAI 兼容提供商需要填写 Base URL'
+            : (!dim || dim <= 0) ? '向量维度必须是正整数'
+            : 'API Key 不能为空';
+        errEl.style.display = 'block';
+        return;
+    }
+    errEl.style.display = 'none';
+    showLoading('保存中...');
+
+    try {
+        await apiCall('POST', '/api/embeddings', {
+            name,
+            provider,
+            api_key: apiKey,
+            model,
+            dimension: dim,
+            base_url: baseUrl || undefined,
+            original_name: editing || undefined
+        });
+        hideModal('embedding-modal');
+        showToast(editing ? `模型 ${name} 已更新` : `模型 ${name} 已保存`, 'success');
+        resetEmbeddingModal();
+        await loadEmbeddingModels();
+    } catch (e) {
+        errEl.textContent = e.message;
+        errEl.style.display = 'block';
+    } finally {
+        hideLoading();
+    }
+}
+
+// 测试弹窗中输入的模型配置（未保存前；编辑模式下 Key 留空则测试已保存的凭据）
+async function testEmbeddingInputs() {
+    const provider = document.getElementById('input-emb-provider').value;
+    const apiKey = document.getElementById('input-emb-api-key').value.trim();
+    const model = document.getElementById('input-emb-model').value.trim();
+    const baseUrl = document.getElementById('input-emb-base-url').value.trim();
+    const errEl = document.getElementById('embedding-error');
+
+    if (!model || (!apiKey && !state.editingEmbedding)) {
+        errEl.textContent = !model ? '模型 ID 不能为空' : 'API Key 不能为空';
+        errEl.style.display = 'block';
+        return;
+    }
+    errEl.style.display = 'none';
+    showLoading('测试模型中...');
+
+    try {
+        const data = await apiCall('POST', '/api/embeddings/test', {
+            provider,
+            api_key: apiKey,
+            model,
+            base_url: baseUrl || undefined,
+            original_name: state.editingEmbedding || undefined
+        });
+        showToast(data.message || '调用成功', 'success');
+    } catch (e) {
+        errEl.textContent = e.message;
+        errEl.style.display = 'block';
+    } finally {
+        hideLoading();
+    }
+}
+
+// 删除已保存的模型（侧栏 ✕ 按钮）
+async function deleteEmbeddingModel(idx) {
+    const m = state.embeddingModels[idx];
+    if (!m) return;
+    const ok = await showConfirm({
+        title: '删除 Embedding 模型',
+        message: `确定要删除模型 <b>${escapeHtml(m.name)}</b> 吗？<br>删除后"按文本搜索"将无法使用该模型。`,
+        confirmText: '删除'
+    });
+    if (!ok) return;
+    showLoading('删除中...');
+    try {
+        await apiCall('DELETE', `/api/embeddings/${encodeURIComponent(m.name)}`);
+        showToast(`模型 ${m.name} 已删除`, 'success');
+        await loadEmbeddingModels();
+    } catch (e) {
+        showToast('删除失败: ' + e.message, 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
 function updateConnectionUI() {
     const badge = document.getElementById('connection-badge');
     const text = document.getElementById('connection-text');
@@ -1507,6 +1792,14 @@ function renderSearch() {
                     <div class="form-group" id="search-text-group" style="display:none">
                         <label class="form-label">搜索文本</label>
                         <input type="text" class="form-input" id="search-text" placeholder="输入查询文本">
+                        <div style="height:12px"></div>
+                        <label class="form-label">Embedding 模型</label>
+                        ${state.embeddingModels.length > 0 ? `
+                        <select class="form-select" id="search-embedding-model">
+                            ${state.embeddingModels.map(m => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)} (${escapeHtml(m.model)})</option>`).join('')}
+                        </select>
+                        <div class="form-hint">向量维度将自动匹配当前集合的预设维度，模型不支持时会提示支持的维度范围</div>` : `
+                        <div class="form-hint">暂无可用模型，请先在左侧边栏"Embedding 模型"区新增</div>`}
                     </div>
 
                     <div class="form-group">
@@ -1578,8 +1871,23 @@ async function performSearch() {
         body.id = document.getElementById('search-id').value.trim();
         if (!body.id) { showToast('请输入文档 ID', 'error'); return; }
     } else if (mode === 'text') {
-        body.vector = document.getElementById('search-text').value.trim();
-        if (!body.vector) { showToast('请输入搜索文本', 'error'); return; }
+        const text = document.getElementById('search-text').value.trim();
+        if (!text) { showToast('请输入搜索文本', 'error'); return; }
+        const modelSelect = document.getElementById('search-embedding-model');
+        const modelName = modelSelect ? modelSelect.value : '';
+        if (!modelName) { showToast('请先在左侧边栏添加 Embedding 模型', 'error'); return; }
+        // 先用所选模型将文本转为向量再按向量查询；
+        // 传入 collection 使后端自动检测集合维度并调整模型输出维度
+        showLoading('文本向量化中...');
+        try {
+            const emb = await apiCall('POST', `/api/embeddings/${encodeURIComponent(modelName)}/embed`, {
+                text,
+                collection: state.selectedCollection
+            });
+            body.vector = emb.vector;
+        } finally {
+            hideLoading();
+        }
     }
 
     showLoading('搜索中...');
@@ -2079,8 +2387,26 @@ function init() {
         if (e.target.id === 'connect-modal') hideModal('connect-modal');
     });
 
+    // Embedding 模型管理
+    document.getElementById('add-embedding-btn').onclick = () => { resetEmbeddingModal(); showModal('embedding-modal'); };
+    document.getElementById('emb-save-btn').onclick = saveEmbeddingModel;
+    document.getElementById('emb-test-btn').onclick = testEmbeddingInputs;
+
+    // 回车保存模型
+    ['input-emb-name', 'input-emb-api-key', 'input-emb-model', 'input-emb-dim', 'input-emb-base-url'].forEach(id => {
+        document.getElementById(id).addEventListener('keypress', e => {
+            if (e.key === 'Enter') saveEmbeddingModel();
+        });
+    });
+
+    document.getElementById('embedding-modal').addEventListener('click', e => {
+        if (e.target.id === 'embedding-modal') hideModal('embedding-modal');
+    });
+
     // 检查状态并加载本地连接列表
     checkStatus();
+    // 加载本地 Embedding 模型列表（全局配置，不依赖连接）
+    loadEmbeddingModels();
 }
 
 document.addEventListener('DOMContentLoaded', init);

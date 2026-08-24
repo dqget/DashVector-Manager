@@ -11,6 +11,8 @@ import random
 import sys
 import threading
 import traceback
+import urllib.error
+import urllib.request
 from flask import Flask, request, jsonify, render_template
 
 # 尝试导入 numpy（用于 PCA 降维可视化）
@@ -149,6 +151,179 @@ def mask_api_key(key):
     if len(key) <= 8:
         return '*' * len(key)
     return key[:4] + '****' + key[-4:]
+
+
+# ============================================================
+#  本地 Embedding 模型配置存储（embeddings.json）
+# ============================================================
+
+EMBEDDINGS_FILE = os.path.join(get_base_dir(), 'embeddings.json')
+
+# DashScope 的 OpenAI 兼容模式 embeddings 端点
+DASHSCOPE_COMPATIBLE_EMBEDDINGS_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings'
+
+# 常见 Embedding 模型支持的向量维度（用于自动适配目标集合维度时校验）
+# 列表: 支持的离散维度，单元素表示固定维度不可调；('range', 上限): 支持 1~上限任意维度
+EMBEDDING_MODEL_DIMENSIONS = {
+    # DashScope
+    'text-embedding-v1': [1536],
+    'text-embedding-v2': [1536],
+    'text-embedding-v3': [1024, 768, 512, 256, 128, 64],
+    'text-embedding-v4': [2048, 1536, 1024, 768, 512, 256, 128, 64],
+    'qwen3.7-text-embedding': [2560, 2048, 1536, 1024, 768, 512, 256],
+    # OpenAI
+    'text-embedding-3-small': ('range', 1536),
+    'text-embedding-3-large': ('range', 3072),
+    'text-embedding-ada-002': [1536],
+}
+
+
+class EmbeddingStore:
+    """管理本地保存的 Embedding 模型配置（name / provider / api_key / model / dimension / base_url）"""
+    _lock = threading.Lock()
+
+    @staticmethod
+    def load():
+        """读取全部 Embedding 模型配置，文件不存在或损坏时返回空列表"""
+        try:
+            with open(EMBEDDINGS_FILE, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                return data if isinstance(data, list) else []
+        except (OSError, ValueError):
+            return []
+
+    @staticmethod
+    def save(embeddings):
+        with open(EMBEDDINGS_FILE, 'w', encoding='utf-8') as f:
+            json.dump(embeddings, f, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def get(name):
+        """按名称查找模型配置"""
+        for emb in EmbeddingStore.load():
+            if emb.get('name') == name:
+                return emb
+        return None
+
+    @staticmethod
+    def upsert(entry):
+        """添加模型（同名覆盖）"""
+        with EmbeddingStore._lock:
+            embeddings = [e for e in EmbeddingStore.load() if e.get('name') != entry['name']]
+            embeddings.append(entry)
+            EmbeddingStore.save(embeddings)
+
+    @staticmethod
+    def delete(name):
+        """删除指定模型配置，返回剩余数量"""
+        with EmbeddingStore._lock:
+            embeddings = [e for e in EmbeddingStore.load() if e.get('name') != name]
+            EmbeddingStore.save(embeddings)
+        return len(embeddings)
+
+
+def describe_supported_dimensions(spec):
+    """把维度支持描述转为可读文本，用于错误提示"""
+    if isinstance(spec, tuple) and spec[0] == 'range':
+        return f'1~{spec[1]} 任意维度'
+    if len(spec) == 1:
+        return f'固定 {spec[0]} 维'
+    return '、'.join(str(v) for v in spec) + ' 维'
+
+
+def validate_model_dimension(model, dimension):
+    """
+    校验模型是否支持目标向量维度。
+    返回 None 表示支持（或模型未知，交给 API 校验）；否则返回错误提示信息。
+    """
+    spec = EMBEDDING_MODEL_DIMENSIONS.get(model)
+    if spec is None:
+        return None   # 未知模型：无法本地预校验，透传给 API 处理
+
+    if isinstance(spec, tuple) and spec[0] == 'range':
+        if not (1 <= dimension <= spec[1]):
+            return (f'模型 {model} 支持的向量维度范围为 1~{spec[1]} 维，'
+                    f'目标集合要求的 {dimension} 维超出范围')
+        return None
+
+    if dimension not in spec:
+        if len(spec) == 1:
+            return (f'模型 {model} 的向量维度固定为 {spec[0]} 维，不支持调整输出维度，'
+                    f'与目标集合要求的 {dimension} 维不匹配')
+        return (f'模型 {model} 支持的向量维度为 {describe_supported_dimensions(spec)}，'
+                f'不包含目标集合要求的 {dimension} 维')
+    return None
+
+
+def call_embedding_api(entry, texts, dimension=None):
+    """
+    调用 OpenAI 兼容的 embeddings API，将文本转为向量。
+    entry: {provider, api_key, model, base_url}
+    texts: 文本列表
+    dimension: 目标向量维度（如目标集合的维度）。指定时通过 dimensions 参数下发给 API，
+               使输出维度与目标匹配；已知模型会先做支持性校验，不支持时抛出
+               包含支持维度范围的 ValueError。
+    返回向量列表（与 texts 等长）；失败时抛出 ValueError。
+    """
+    provider = entry.get('provider')
+    if provider == 'dashscope':
+        url = DASHSCOPE_COMPATIBLE_EMBEDDINGS_URL
+    elif provider == 'openai':
+        base_url = (entry.get('base_url') or '').strip().rstrip('/')
+        if not base_url:
+            raise ValueError('OpenAI 兼容提供商需要填写 Base URL')
+        url = base_url + '/embeddings'
+    else:
+        raise ValueError(f'不支持的提供商: {provider}')
+
+    model = entry.get('model')
+    payload = {'model': model, 'input': texts}
+
+    if dimension:
+        try:
+            dimension = int(dimension)
+        except (TypeError, ValueError):
+            raise ValueError(f'目标向量维度无效: {dimension}')
+
+        # 已知模型先校验维度支持性，给出明确的错误提示
+        err = validate_model_dimension(model, dimension)
+        if err:
+            raise ValueError(err + '；请更换 Embedding 模型，或调整集合的向量维度')
+
+        # 仅在需要调整输出维度时下发 dimensions 参数：
+        # 固定维度模型不支持该参数（校验已保证维度等于固定值，无需调整）；
+        # 未知模型在目标维度与配置记录的默认维度一致时也无需调整，
+        # 避免不支持该参数的服务端报错
+        spec = EMBEDDING_MODEL_DIMENSIONS.get(model)
+        if spec is None:
+            if dimension != entry.get('dimension'):
+                payload['dimensions'] = dimension
+        elif not (isinstance(spec, list) and len(spec) == 1):
+            payload['dimensions'] = dimension
+
+    req = urllib.request.Request(url, data=json.dumps(payload).encode('utf-8'), method='POST', headers={
+        'Content-Type': 'application/json',
+        'Authorization': f"Bearer {entry.get('api_key', '')}"
+    })
+
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode('utf-8', errors='replace')[:500]
+        except Exception:
+            body = ''
+        raise ValueError(f'Embedding API 返回 {e.code}: {body}')
+    except urllib.error.URLError as e:
+        raise ValueError(f'无法访问 Embedding API ({url}): {e.reason}')
+    except json.JSONDecodeError:
+        raise ValueError('Embedding API 返回了非 JSON 响应')
+
+    vectors = [item.get('embedding') for item in data.get('data', [])]
+    if not vectors or not vectors[0]:
+        raise ValueError('Embedding API 响应中没有向量数据')
+    return vectors
 
 
 # ============================================================
@@ -388,6 +563,170 @@ def test_saved_connection():
         if ok:
             return jsonify({'success': True, 'message': '连接成功'})
         return jsonify({'error': f'连接失败: {output}'}), 400
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+
+# ============================================================
+#  路由 - Embedding 模型管理
+# ============================================================
+
+@app.route('/api/embeddings', methods=['GET'])
+def list_saved_embeddings():
+    """列出本地保存的 Embedding 模型（API Key 脱敏，不返回明文）"""
+    embeddings = [{
+        'name': e.get('name', ''),
+        'provider': e.get('provider', ''),
+        'model': e.get('model', ''),
+        'dimension': e.get('dimension'),
+        'base_url': e.get('base_url', ''),
+        'api_key_masked': mask_api_key(e.get('api_key', ''))
+    } for e in EmbeddingStore.load()]
+    return jsonify({'embeddings': embeddings})
+
+
+@app.route('/api/embeddings', methods=['POST'])
+def add_saved_embedding():
+    """添加/编辑 Embedding 模型（编辑时携带 original_name）"""
+    data = request.get_json(force=True)
+    name = (data.get('name') or '').strip()
+    provider = (data.get('provider') or '').strip()
+    api_key = (data.get('api_key') or '').strip()
+    model = (data.get('model') or '').strip()
+    base_url = (data.get('base_url') or '').strip()
+    original_name = (data.get('original_name') or '').strip()
+
+    try:
+        dimension = int(data.get('dimension') or 0)
+    except (TypeError, ValueError):
+        dimension = 0
+
+    if not name or not model:
+        return jsonify({'error': '模型名称和模型 ID 不能为空'}), 400
+    if provider not in ('dashscope', 'openai'):
+        return jsonify({'error': '提供商必须是 dashscope 或 openai'}), 400
+    if dimension <= 0:
+        return jsonify({'error': '向量维度必须是正整数'}), 400
+    if provider == 'openai' and not base_url:
+        return jsonify({'error': 'OpenAI 兼容提供商需要填写 Base URL'}), 400
+
+    # 编辑模式下 API Key 可留空，沿用原模型已保存的 Key
+    if not api_key and original_name:
+        old = EmbeddingStore.get(original_name)
+        if old:
+            api_key = old.get('api_key', '')
+
+    if not api_key:
+        return jsonify({'error': 'API Key 不能为空'}), 400
+
+    # 重名检查：新增时同名已存在报错；编辑改名时新名称与其他模型重名报错
+    existing = EmbeddingStore.get(name)
+    if existing and name != original_name:
+        return jsonify({'error': f'模型名称 {name} 已存在，请换一个名称'}), 400
+
+    entry = {
+        'name': name,
+        'provider': provider,
+        'api_key': api_key,
+        'model': model,
+        'dimension': dimension
+    }
+    if provider == 'openai':
+        entry['base_url'] = base_url
+
+    EmbeddingStore.upsert(entry)
+
+    # 编辑时重命名：删除旧配置
+    if original_name and original_name != name:
+        EmbeddingStore.delete(original_name)
+
+    return jsonify({'message': f'Embedding 模型 {name} 已保存'})
+
+
+@app.route('/api/embeddings/<name>', methods=['DELETE'])
+def delete_saved_embedding(name):
+    """删除已保存的 Embedding 模型"""
+    if EmbeddingStore.get(name) is None:
+        return jsonify({'error': f'Embedding 模型 {name} 不存在'}), 404
+
+    EmbeddingStore.delete(name)
+    return jsonify({'message': f'Embedding 模型 {name} 已删除'})
+
+
+@app.route('/api/embeddings/test', methods=['POST'])
+def test_saved_embedding():
+    """测试 Embedding 模型配置是否可用（不影响已保存的模型）"""
+    data = request.get_json(force=True)
+
+    provider = (data.get('provider') or '').strip()
+    api_key = (data.get('api_key') or '').strip()
+    model = (data.get('model') or '').strip()
+    base_url = (data.get('base_url') or '').strip()
+    original_name = (data.get('original_name') or '').strip()
+
+    # 编辑模式下 Key 可留空，回退到已保存的配置
+    if not api_key and original_name:
+        old = EmbeddingStore.get(original_name)
+        if old:
+            api_key = old.get('api_key', '')
+            provider = provider or old.get('provider', '')
+            base_url = base_url or old.get('base_url', '')
+
+    if not api_key or not model:
+        return jsonify({'error': 'API Key 和模型 ID 不能为空'}), 400
+
+    try:
+        vectors = call_embedding_api(
+            {'provider': provider, 'api_key': api_key, 'model': model, 'base_url': base_url},
+            ['测试']
+        )
+        return jsonify({'success': True, 'message': f'调用成功，返回维度 {len(vectors[0])}', 'dimension': len(vectors[0])})
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/embeddings/<name>/embed', methods=['POST'])
+def embed_text(name):
+    """用指定 Embedding 模型将文本转为向量（用于文本搜索）。
+    传入 collection 时自动检测目标集合的向量维度，并动态调整模型输出维度使其匹配；
+    也可通过 dimension 显式指定目标维度。
+    """
+    entry = EmbeddingStore.get(name)
+    if entry is None:
+        return jsonify({'error': f'Embedding 模型 {name} 不存在'}), 404
+
+    data = request.get_json(force=True)
+    text = (data.get('text') or '').strip()
+    if not text:
+        return jsonify({'error': 'text 不能为空'}), 400
+
+    collection_name = (data.get('collection') or '').strip()
+    target_dim = data.get('dimension')
+
+    # 自动检测目标集合的向量维度（显式传入 dimension 时跳过）
+    if not target_dim and collection_name:
+        client, err = require_client()
+        if err:
+            return jsonify({'error': '自动检测集合维度需要先连接 DashVector'}), 401
+        try:
+            info_resp = client.describe(collection_name)
+            ok, info = format_response(info_resp)
+            if not ok:
+                return jsonify({'error': f'获取集合 {collection_name} 维度失败: {info}'}), 400
+            target_dim = extract_dimension(info)
+        except Exception as e:
+            traceback.print_exc()
+            return jsonify({'error': f'获取集合 {collection_name} 维度失败: {str(e)}'}), 500
+
+    try:
+        vectors = call_embedding_api(entry, [text], dimension=target_dim)
+        return jsonify({'vector': vectors[0], 'dimension': len(vectors[0])})
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         traceback.print_exc()
         return jsonify({'error': str(e)}), 500
