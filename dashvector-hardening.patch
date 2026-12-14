@@ -1,0 +1,246 @@
+diff --git a/.github/workflows/build.yml b/.github/workflows/build.yml
+index 103b192..c57b9b4 100644
+--- a/.github/workflows/build.yml
++++ b/.github/workflows/build.yml
+@@ -6,7 +6,24 @@ on:
+   workflow_dispatch:   # 支持手动触发
+ 
+ jobs:
++  test:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++
++      - uses: actions/setup-python@v5
++        with:
++          python-version: '3.13'
++          cache: pip
++
++      - name: Install dependencies
++        run: pip install -r requirements.txt pytest==9.1.1
++
++      - name: Run tests
++        run: python -m pytest -q
++
+   build:
++    needs: test
+     strategy:
+       fail-fast: false
+       matrix:
+diff --git a/app.py b/app.py
+index 46961d9..45b3f93 100644
+--- a/app.py
++++ b/app.py
+@@ -1105,6 +1105,10 @@ def query_collection(name):
+ #  路由 — 向量可视化（PCA 降维）
+ # ============================================================
+ 
++# 单次可视化最多拉取的向量数：同时约束查询开销与响应体大小
++MAX_VISUALIZE_TOPK = 500
++
++
+ @app.route('/api/collections/<name>/visualize')
+ def visualize_vectors(name):
+     """获取向量 2D PCA 投影用于可视化"""
+@@ -1116,6 +1120,7 @@ def visualize_vectors(name):
+         return err
+ 
+     topk = request.args.get('topk', 200, type=int)
++    topk = max(2, min(topk, MAX_VISUALIZE_TOPK))
+ 
+     try:
+         # 获取集合维度
+@@ -1151,25 +1156,24 @@ def visualize_vectors(name):
+         if len(vectors) < 2:
+             return jsonify({'error': f'向量数量不足（{len(vectors)}），至少需要 2 个'}), 400
+ 
+-        # PCA 降维至 2D
++        # PCA 降维至 2D：对 n×d 样本矩阵直接做 SVD，
++        # 避免 d×d 协方差矩阵与 O(d^3) 特征分解（d 可达 1536/3072）
+         arr = np.array(vectors, dtype=float)
+         mean = np.mean(arr, axis=0)
+         centered = arr - mean
+ 
+         n_features = centered.shape[1]
+         if n_features > 1:
+-            cov = np.cov(centered.T)
+-            eigenvalues, eigenvectors = np.linalg.eigh(cov)
+-            # 按特征值降序排列
+-            idx = np.argsort(eigenvalues)[::-1]
+-            top_2 = eigenvectors[:, idx[:2]]
+-            projected = centered @ top_2
+-
+-            pos_var = eigenvalues[eigenvalues > 0]
+-            total_var = float(np.sum(pos_var)) if len(pos_var) > 0 else 1.0
++            # centered = U · diag(S) · Vt，主成分得分 = U[:, :2] * S[:2]
++            u, s, _ = np.linalg.svd(centered, full_matrices=False)
++            projected = u[:, :2] * s[:2]
++
++            # 方差贡献 = S²；比例与协方差特征值一致
++            variances = s ** 2
++            total_var = float(np.sum(variances))
+             explained_var = [
+-                float(eigenvalues[idx[0]] / total_var * 100) if total_var > 0 else 0.0,
+-                float(eigenvalues[idx[1]] / total_var * 100) if total_var > 0 else 0.0
++                float(variances[0] / total_var * 100) if total_var > 0 else 0.0,
++                float(variances[1] / total_var * 100) if total_var > 0 else 0.0
+             ]
+         else:
+             projected = np.column_stack([centered[:, 0], np.zeros(len(centered))])
+diff --git a/requirements.txt b/requirements.txt
+index f6cab8d..f8533bf 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -1,4 +1,4 @@
+-flask>=3.0.0
+-dashvector>=1.0.1
+-numpy>=1.24.0
+-pywebview>=5.0
++flask==3.1.3
++dashvector==1.0.21
++numpy==2.3.5
++pywebview==5.4
+diff --git a/tests/test_app.py b/tests/test_app.py
+new file mode 100644
+index 0000000..ad9a61c
+--- /dev/null
++++ b/tests/test_app.py
+@@ -0,0 +1,138 @@
++# -*- coding: utf-8 -*-
++"""app.py 的最小回归测试：未连接 401、维度提取兼容、PCA 可视化分支。"""
++
++import sys
++from pathlib import Path
++
++import pytest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++
++import app as app_module  # noqa: E402
++
++
++# ============================================================
++#  假客户端：绕过 dashvector SDK，直接返回 dict/list
++# ============================================================
++
++class FakeCollection:
++    def __init__(self, docs):
++        self.docs = docs
++        self.last_query_kwargs = None
++
++    def query(self, **kwargs):
++        self.last_query_kwargs = kwargs
++        return self.docs
++
++
++class FakeClient:
++    def __init__(self, docs, dimension):
++        self.dimension = dimension
++        self.collection = FakeCollection(docs)
++
++    def describe(self, name):
++        return {'dimension': self.dimension}
++
++    def get(self, name):
++        return self.collection
++
++
++@pytest.fixture
++def client():
++    return app_module.app.test_client()
++
++
++@pytest.fixture
++def connect(monkeypatch):
++    def _connect(docs, dimension):
++        fake = FakeClient(docs, dimension)
++        monkeypatch.setattr(app_module.ConnectionState, 'client', fake)
++        return fake
++    return _connect
++
++
++def make_docs(vectors):
++    return [
++        {'id': f'doc-{i}', 'vector': vec, 'fields': {'idx': i}}
++        for i, vec in enumerate(vectors)
++    ]
++
++
++# ============================================================
++#  未连接 → 401
++# ============================================================
++
++@pytest.mark.parametrize('method,path,payload', [
++    ('get', '/api/collections', None),
++    ('get', '/api/collections/c1/docs', None),
++    ('get', '/api/collections/c1/visualize', None),
++    ('post', '/api/collections/c1/query', {'vector': [0.1, 0.2]}),
++])
++def test_requires_connection(client, method, path, payload):
++    resp = getattr(client, method)(path, json=payload)
++    assert resp.status_code == 401
++    assert resp.get_json()['error'] == '未连接到 DashVector，请先连接'
++
++
++# ============================================================
++#  extract_dimension：protobuf / dict 两种返回
++# ============================================================
++
++def test_extract_dimension_from_protobuf_like_object():
++    class CollectionInfo:
++        dimension = 768
++
++    assert app_module.extract_dimension(CollectionInfo()) == 768
++
++
++def test_extract_dimension_from_dict_variants():
++    assert app_module.extract_dimension({'dimension': 512}) == 512
++    assert app_module.extract_dimension({'dims': 128}) == 128
++    assert app_module.extract_dimension({'dim': 64}) == 64
++    # MessageToDict 的 camelCase 键名兜底
++    assert app_module.extract_dimension({'collectionDimension': 256}) == 256
++
++
++def test_extract_dimension_falls_back_to_default():
++    assert app_module.extract_dimension(None) == 128
++    assert app_module.extract_dimension({}) == 128
++    assert app_module.extract_dimension({'dimension': 0}) == 128
++
++
++# ============================================================
++#  PCA 可视化
++# ============================================================
++
++@pytest.mark.skipif(not app_module.NUMPY_AVAILABLE, reason='numpy 未安装')
++def test_visualize_requires_at_least_two_vectors(client, connect):
++    connect([{'id': 'only', 'vector': [1.0, 0.0, 0.0, 0.0], 'fields': {}}], dimension=4)
++
++    resp = client.get('/api/collections/c1/visualize')
++
++    assert resp.status_code == 400
++    assert '向量数量不足' in resp.get_json()['error']
++
++
++@pytest.mark.skipif(not app_module.NUMPY_AVAILABLE, reason='numpy 未安装')
++def test_visualize_pca_projects_and_explains_variance(client, connect):
++    connect(make_docs([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]), dimension=2)
++
++    resp = client.get('/api/collections/c1/visualize')
++
++    assert resp.status_code == 200
++    data = resp.get_json()
++    assert len(data['points']) == 3
++    assert data['total_docs'] == 3
++    # 数据完全落在第一主成分上
++    assert data['explained_variance'][0] == pytest.approx(100.0)
++    assert data['explained_variance'][1] == pytest.approx(0.0)
++
++
++@pytest.mark.skipif(not app_module.NUMPY_AVAILABLE, reason='numpy 未安装')
++def test_visualize_clamps_topk(client, connect):
++    fake = connect(make_docs([[0.0, 0.0], [1.0, 1.0]]), dimension=2)
++
++    resp = client.get('/api/collections/c1/visualize?topk=100000')
++
++    assert resp.status_code == 200
++    assert fake.collection.last_query_kwargs['topk'] == app_module.MAX_VISUALIZE_TOPK
