@@ -36,7 +36,7 @@ Enter the API Key and Endpoint of your DashVector cluster in the page (available
 ## Project Structure
 
 ```
-├── app.py                 # Flask backend, 14 API routes
+├── app.py                 # Flask backend, 24 API routes
 ├── templates/
 │   └── index.html         # Single-page frontend
 ├── assets/                # Application icon assets
