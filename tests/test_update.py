@@ -1,0 +1,518 @@
+# -*- coding: utf-8 -*-
+"""自动更新链路回归测试：版本解析、atom tag、校验清单、失败回滚与本地请求校验。"""
+
+import hashlib
+import io
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import app as app_module  # noqa: E402
+
+
+EXE_NAME = app_module.UPDATE_ASSET_NAME
+SUMS_NAME = app_module.UPDATE_CHECKSUMS_NAME
+EXE_URL = 'https://github.com/dqget/DashVector-Manager/releases/download/v1.2.0/DashVector-Manager.exe'
+SUMS_URL = 'https://github.com/dqget/DashVector-Manager/releases/download/v1.2.0/SHA256SUMS'
+CLIENT_HEADERS = {app_module.UPDATE_CLIENT_HEADER: '1'}
+REPO_URL = 'https://github.com/dqget/DashVector-Manager/releases'
+
+ATOM_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.1.1</id>
+    <link rel="alternate" type="text/html"
+          href="https://github.com/dqget/DashVector-Manager/releases/tag/v1.1.1"/>
+    <title>Release v1.1.1</title>
+    <content type="html">&lt;p&gt;修复说明&lt;/p&gt;</content>
+  </entry>
+</feed>"""
+
+
+class FakeResponse:
+    """最小化的 urlopen 响应替身（支持 with / read / headers）"""
+
+    def __init__(self, payload=b'', headers=None):
+        self._buffer = io.BytesIO(payload)
+        self.headers = headers or {}
+
+    def read(self, size=-1):
+        return self._buffer.read(size)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+@pytest.fixture(autouse=True)
+def reset_update_module(monkeypatch):
+    """每个用例都从干净的状态与缓存开始，避免相互污染"""
+    app_module.UpdateState.status = 'idle'
+    app_module.UpdateState.progress = 0
+    app_module.UpdateState.error = None
+    app_module.UpdateState.version = None
+    app_module.UpdateState.sha256 = None
+    app_module.UpdateState.size = 0
+    app_module._release_cache['time'] = 0
+    app_module._release_cache['data'] = None
+    yield
+
+
+@pytest.fixture
+def client():
+    return app_module.app.test_client()
+
+
+def make_release(assets=None, tag='v1.2.0'):
+    return {
+        'tag_name': tag,
+        'html_url': REPO_URL,
+        'body': 'notes',
+        'assets': assets or [],
+    }
+
+
+def make_sums(payload, name=EXE_NAME):
+    digest = hashlib.sha256(payload).hexdigest()
+    return f'{digest}  {name}\n'.encode(), digest
+
+
+def fake_opener(mapping, calls=None):
+    """按 URL 返回 FakeResponse；未登记的 URL 视为测试错误"""
+    def _open(url, timeout, headers=None):
+        if calls is not None:
+            calls.append(url)
+        value = mapping[url]
+        if isinstance(value, Exception):
+            raise value
+        return value
+    return _open
+
+
+# ============================================================
+#  版本号解析
+# ============================================================
+
+@pytest.mark.parametrize('raw,expected', [
+    ('v1.2.3', (1, 2, 3)),
+    ('1.2', (1, 2, 0)),
+    ('v1.2.3-beta.1', (1, 2, 3)),
+    ('Release v1.1.1', (0, 1, 1)),   # 旧 atom 误把标题当 tag 时的结果，作为回归基线
+    ('', (0, 0, 0)),
+])
+def test_parse_version(raw, expected):
+    assert app_module.parse_version(raw) == expected
+
+
+def test_app_version_falls_back_to_repo_version_file():
+    """仓库内 version.py 必须存在，避免源码运行退回 1.0.0 造成假更新"""
+    root = Path(__file__).resolve().parents[1]
+    assert (root / 'version.py').is_file()
+    assert app_module.parse_version(app_module.APP_VERSION) >= (1, 1, 2)
+
+
+# ============================================================
+#  atom 回退：tag 必须从链接解析，不能用 Release 标题
+# ============================================================
+
+def test_atom_tag_comes_from_link_not_title(monkeypatch):
+    monkeypatch.setattr(
+        app_module, '_open_update_url',
+        lambda url, timeout, headers=None: FakeResponse(ATOM_XML.encode('utf-8')))
+    release = app_module._fetch_latest_release_from_atom()
+    assert release['tag_name'] == 'v1.1.1'
+    assert release['body'] == '修复说明'
+
+
+def test_atom_rejects_unsafe_tag(monkeypatch):
+    unsafe = ATOM_XML.replace('/releases/tag/v1.1.1', '/releases/tag/..%2Fevil')
+    monkeypatch.setattr(
+        app_module, '_open_update_url',
+        lambda url, timeout, headers=None: FakeResponse(unsafe.encode('utf-8')))
+    with pytest.raises(app_module.UpdateError):
+        app_module._fetch_latest_release_from_atom()
+
+
+def test_fetch_latest_release_falls_back_to_atom_on_403(monkeypatch):
+    def _open(url, timeout, headers=None):
+        if 'api.github.com' in url:
+            raise urllib.error.HTTPError(url, 403, 'rate limited', {}, None)
+        return FakeResponse(ATOM_XML.encode('utf-8'))
+
+    monkeypatch.setattr(app_module, '_open_update_url', _open)
+    release = app_module.fetch_latest_release()
+    assert release['tag_name'] == 'v1.1.1'
+
+
+# ============================================================
+#  下载 URL 校验
+# ============================================================
+
+@pytest.mark.parametrize('url', [
+    'http://github.com/dqget/DashVector-Manager/releases/download/v1/x.exe',
+    'https://evil.example.com/DashVector-Manager.exe',
+    'ftp://github.com/dqget/DashVector-Manager/x.exe',
+    '',
+])
+def test_validate_update_url_rejects_untrusted(url):
+    with pytest.raises(app_module.UpdateError):
+        app_module._validate_update_url(url)
+
+
+@pytest.mark.parametrize('url', [
+    'https://github.com/dqget/DashVector-Manager/releases/download/v1.2.0/x.exe',
+    'https://objects.githubusercontent.com/github-production-release-asset/x',
+    'https://api.github.com/repos/dqget/DashVector-Manager/releases/latest',
+])
+def test_validate_update_url_accepts_whitelisted_hosts(url):
+    assert app_module._validate_update_url(url) == url
+
+
+def test_redirect_handler_rejects_http_downgrade():
+    handler = app_module._SafeRedirectHandler()
+    req = urllib.request.Request(EXE_URL)
+    with pytest.raises(app_module.UpdateError):
+        handler.redirect_request(req, None, 302, 'Found', {}, 'http://evil.example.com/x.exe')
+
+
+# ============================================================
+#  下载 + 校验
+# ============================================================
+
+def test_download_success_records_checksum(monkeypatch, tmp_path):
+    payload = b'MZ' + b'new-binary'
+    sums, digest = make_sums(payload)
+    release = make_release([
+        {'name': EXE_NAME, 'browser_download_url': EXE_URL,
+         'size': len(payload), 'digest': 'sha256:' + digest},
+        {'name': SUMS_NAME, 'browser_download_url': SUMS_URL},
+    ])
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: release)
+    monkeypatch.setattr(app_module, 'get_base_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(app_module, '_open_update_url', fake_opener({
+        SUMS_URL: FakeResponse(sums),
+        EXE_URL: FakeResponse(payload, {'Content-Length': str(len(payload))}),
+    }))
+
+    app_module._download_update_worker()
+
+    assert app_module.UpdateState.status == 'downloaded'
+    assert app_module.UpdateState.version == '1.2.0'
+    assert app_module.UpdateState.sha256 == digest
+    assert app_module.UpdateState.size == len(payload)
+    assert (tmp_path / (EXE_NAME + '.new')).read_bytes() == payload
+    assert not (tmp_path / (EXE_NAME + '.new.part')).exists()
+
+
+def test_download_rejects_hash_mismatch(monkeypatch, tmp_path):
+    payload = b'MZ' + b'payload'
+    sums = ('0' * 64 + f'  {EXE_NAME}\n').encode()
+    release = make_release([
+        {'name': EXE_NAME, 'browser_download_url': EXE_URL, 'size': len(payload)},
+        {'name': SUMS_NAME, 'browser_download_url': SUMS_URL},
+    ])
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: release)
+    monkeypatch.setattr(app_module, 'get_base_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(app_module, '_open_update_url', fake_opener({
+        SUMS_URL: FakeResponse(sums),
+        EXE_URL: FakeResponse(payload, {'Content-Length': str(len(payload))}),
+    }))
+
+    app_module._download_update_worker()
+
+    assert app_module.UpdateState.status == 'error'
+    assert 'sha256' in (app_module.UpdateState.error or '')
+    assert not (tmp_path / (EXE_NAME + '.new')).exists()
+    assert not (tmp_path / (EXE_NAME + '.new.part')).exists()
+
+
+def test_download_refuses_without_checksums(monkeypatch, tmp_path):
+    release = make_release([
+        {'name': EXE_NAME, 'browser_download_url': EXE_URL, 'size': 10},
+    ])
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: release)
+    monkeypatch.setattr(app_module, 'get_base_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(app_module, '_open_update_url', fake_opener({
+        SUMS_URL: urllib.error.HTTPError(SUMS_URL, 404, 'not found', {}, None),
+    }))
+
+    app_module._download_update_worker()
+
+    assert app_module.UpdateState.status == 'error'
+    assert 'SHA256SUMS' in (app_module.UpdateState.error or '')
+    assert not (tmp_path / (EXE_NAME + '.new')).exists()
+
+
+def test_download_rejects_oversized_asset(monkeypatch, tmp_path):
+    calls = []
+    release = make_release([
+        {'name': EXE_NAME, 'browser_download_url': EXE_URL,
+         'size': app_module.UPDATE_MAX_BYTES + 1},
+        {'name': SUMS_NAME, 'browser_download_url': SUMS_URL},
+    ])
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: release)
+    monkeypatch.setattr(app_module, 'get_base_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(app_module, '_open_update_url', fake_opener({}, calls))
+
+    app_module._download_update_worker()
+
+    assert app_module.UpdateState.status == 'error'
+    assert calls == []      # 超限时不应该发起任何下载
+
+
+def test_download_rejects_non_pe_payload(monkeypatch, tmp_path):
+    payload = b'NOT-AN-EXE'
+    sums, _ = make_sums(payload)
+    release = make_release([
+        {'name': EXE_NAME, 'browser_download_url': EXE_URL, 'size': len(payload)},
+        {'name': SUMS_NAME, 'browser_download_url': SUMS_URL},
+    ])
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: release)
+    monkeypatch.setattr(app_module, 'get_base_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(app_module, '_open_update_url', fake_opener({
+        SUMS_URL: FakeResponse(sums),
+        EXE_URL: FakeResponse(payload, {'Content-Length': str(len(payload))}),
+    }))
+
+    app_module._download_update_worker()
+
+    assert app_module.UpdateState.status == 'error'
+    assert not (tmp_path / (EXE_NAME + '.new')).exists()
+
+
+# ============================================================
+#  apply：状态机、复验、失败回滚
+# ============================================================
+
+@pytest.fixture
+def fake_exe(tmp_path, monkeypatch):
+    """伪造 exe 路径与 frozen 环境，返回 (exe_path, new_payload)"""
+    exe = tmp_path / EXE_NAME
+    exe.write_bytes(b'MZ-old-version')
+    monkeypatch.setattr(app_module, '_is_frozen_windows', lambda: True)
+    monkeypatch.setattr(app_module, '_current_exe_path', lambda: str(exe))
+    return exe
+
+
+def mark_downloaded(payload, version='1.2.0'):
+    app_module.UpdateState.status = 'downloaded'
+    app_module.UpdateState.version = version
+    app_module.UpdateState.sha256 = hashlib.sha256(payload).hexdigest()
+    app_module.UpdateState.size = len(payload)
+
+
+def test_apply_rejects_non_frozen(client, monkeypatch):
+    monkeypatch.setattr(app_module, '_is_frozen_windows', lambda: False)
+    resp = client.post('/api/apply_update', headers=CLIENT_HEADERS)
+    assert resp.status_code == 400
+    assert '不支持自动更新' in resp.get_json()['error']
+
+
+def test_apply_requires_downloaded_state(client, fake_exe):
+    resp = client.post('/api/apply_update', headers=CLIENT_HEADERS)
+    assert resp.status_code == 400
+    assert '没有已下载完成' in resp.get_json()['error']
+
+
+def test_apply_rejects_tampered_package(client, fake_exe):
+    new_exe = Path(str(fake_exe) + '.new')
+    new_exe.write_bytes(b'MZ-tampered')
+    mark_downloaded(b'MZ-expected')     # 记录的是另一份内容的哈希
+
+    resp = client.post('/api/apply_update', headers=CLIENT_HEADERS)
+
+    assert resp.status_code == 400
+    assert not new_exe.exists()          # 校验失败的包必须删除
+    assert fake_exe.read_bytes() == b'MZ-old-version'
+
+
+def test_apply_rolls_back_when_second_rename_fails(client, fake_exe, monkeypatch):
+    payload = b'MZ-new-version'
+    new_exe = Path(str(fake_exe) + '.new')
+    new_exe.write_bytes(payload)
+    mark_downloaded(payload)
+
+    real_rename = app_module.os.rename
+
+    def flaky_rename(src, dst):
+        if str(src).endswith('.new'):
+            raise OSError('file is locked')
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(app_module.os, 'rename', flaky_rename)
+
+    resp = client.post('/api/apply_update', headers=CLIENT_HEADERS)
+
+    assert resp.status_code == 500
+    assert app_module.UpdateState.status == 'error'
+    # 回滚：原 exe 仍在原位，备份已被还原，没有留下半截安装
+    assert fake_exe.read_bytes() == b'MZ-old-version'
+    assert not Path(str(fake_exe) + '.old').exists()
+    assert new_exe.read_bytes() == payload
+
+
+def test_apply_success_replaces_exe_and_schedules_restart(client, fake_exe, monkeypatch):
+    payload = b'MZ-new-version'
+    Path(str(fake_exe) + '.new').write_bytes(payload)
+    mark_downloaded(payload, version='9.9.9')
+    restarted = []
+    monkeypatch.setattr(app_module, '_schedule_restart', lambda exe: restarted.append(exe))
+
+    resp = client.post('/api/apply_update', headers=CLIENT_HEADERS)
+
+    assert resp.status_code == 200
+    assert resp.get_json()['version'] == '9.9.9'
+    assert fake_exe.read_bytes() == payload
+    assert Path(str(fake_exe) + '.old').read_bytes() == b'MZ-old-version'
+    assert restarted == [str(fake_exe)]
+    assert app_module.UpdateState.status == 'applying'
+
+
+def test_apply_is_not_reentrant(client, fake_exe, monkeypatch):
+    payload = b'MZ-new-version'
+    Path(str(fake_exe) + '.new').write_bytes(payload)
+    mark_downloaded(payload)
+    monkeypatch.setattr(app_module, '_schedule_restart', lambda exe: None)
+
+    assert client.post('/api/apply_update', headers=CLIENT_HEADERS).status_code == 200
+    second = client.post('/api/apply_update', headers=CLIENT_HEADERS)
+
+    assert second.status_code == 400
+
+
+# ============================================================
+#  启动清理：.old 必须保留到健康启动之后
+# ============================================================
+
+@pytest.fixture
+def cleanup_env(tmp_path, monkeypatch):
+    exe = tmp_path / EXE_NAME
+    exe.write_bytes(b'MZ-current')
+    monkeypatch.setattr(app_module, '_is_frozen_windows', lambda: True)
+    monkeypatch.setattr(app_module, 'get_base_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(app_module, '_current_exe_path', lambda: str(exe))
+    for suffix in ('.old', '.new', '.new.part'):
+        (tmp_path / (EXE_NAME + suffix)).write_bytes(b'x')
+    return tmp_path, exe
+
+
+def test_cleanup_startup_keeps_old_backup(cleanup_env):
+    tmp_path, _ = cleanup_env
+    app_module.cleanup_update_files()
+    assert (tmp_path / (EXE_NAME + '.old')).exists()
+    assert not (tmp_path / (EXE_NAME + '.new')).exists()
+    assert not (tmp_path / (EXE_NAME + '.new.part')).exists()
+
+
+def test_cleanup_final_removes_old_after_healthy_start(cleanup_env):
+    tmp_path, _ = cleanup_env
+    app_module.cleanup_update_files(final=True)
+    assert not (tmp_path / (EXE_NAME + '.old')).exists()
+
+
+def test_cleanup_final_keeps_old_when_exe_missing(cleanup_env, monkeypatch):
+    tmp_path, exe = cleanup_env
+    monkeypatch.setattr(app_module, '_current_exe_path', lambda: str(tmp_path / 'missing.exe'))
+    app_module.cleanup_update_files(final=True)
+    assert (tmp_path / (EXE_NAME + '.old')).exists()
+
+
+def test_cleanup_is_noop_outside_frozen_windows(cleanup_env, monkeypatch):
+    tmp_path, _ = cleanup_env
+    monkeypatch.setattr(app_module, '_is_frozen_windows', lambda: False)
+    app_module.cleanup_update_files(final=True)
+    assert (tmp_path / (EXE_NAME + '.old')).exists()
+
+
+# ============================================================
+#  本地请求校验 / open_url 白名单
+# ============================================================
+
+@pytest.mark.parametrize('path', ['/api/download_update', '/api/apply_update'])
+def test_state_changing_endpoints_require_client_header(client, path):
+    assert client.post(path).status_code == 403
+
+
+def test_cross_origin_request_is_rejected(client):
+    resp = client.post('/api/open_url', json={'url': REPO_URL},
+                       headers={**CLIENT_HEADERS, 'Origin': 'https://evil.example.com'})
+    assert resp.status_code == 403
+
+
+def test_cross_site_referer_is_rejected(client):
+    resp = client.post('/api/open_url', json={'url': REPO_URL},
+                       headers={**CLIENT_HEADERS, 'Referer': 'https://evil.example.com/page'})
+    assert resp.status_code == 403
+
+
+@pytest.mark.parametrize('url', [
+    'file:///etc/passwd',
+    'javascript:alert(1)',
+    'https://evil.example.com/phish',
+    'https://github.com/other/repo',
+    '',
+])
+def test_open_url_rejects_non_repo_links(client, url):
+    resp = client.post('/api/open_url', json={'url': url}, headers=CLIENT_HEADERS)
+    assert resp.status_code == 400
+
+
+def test_open_url_opens_repo_link(client, monkeypatch):
+    opened = []
+    monkeypatch.setattr(app_module.webbrowser, 'open', lambda url: opened.append(url))
+    resp = client.post('/api/open_url', json={'url': REPO_URL + '/tag/v1.2.0'},
+                       headers={**CLIENT_HEADERS, 'Origin': 'http://localhost:3000'})
+    assert resp.status_code == 200
+    assert opened == [REPO_URL + '/tag/v1.2.0']
+
+
+def test_cors_allows_custom_client_header_for_local_origin(client):
+    resp = client.options('/api/open_url', headers={
+        'Origin': 'http://localhost:3000',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'x-dvm-client',
+    })
+    assert app_module.UPDATE_CLIENT_HEADER in resp.headers['Access-Control-Allow-Headers']
+
+
+# ============================================================
+#  检查更新接口
+# ============================================================
+
+def test_check_update_reports_available_version(client, monkeypatch):
+    monkeypatch.setattr(app_module, 'APP_VERSION', '1.1.0')
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: make_release(tag='v1.2.0'))
+    monkeypatch.setattr(app_module, 'can_auto_update', lambda: False)
+
+    data = client.get('/api/check_update').get_json()
+
+    assert data['latest_version'] == '1.2.0'
+    assert data['has_update'] is True
+    assert data['can_auto_update'] is False
+
+
+def test_check_update_no_update_when_same_version(client, monkeypatch):
+    monkeypatch.setattr(app_module, 'APP_VERSION', '1.2.0')
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: make_release(tag='v1.2.0'))
+
+    data = client.get('/api/check_update').get_json()
+
+    assert data['has_update'] is False
+
+
+def test_check_update_rejects_invalid_tag(client, monkeypatch):
+    monkeypatch.setattr(app_module, 'fetch_latest_release',
+                        lambda: make_release(tag='Release v1.1.1'))
+    resp = client.get('/api/check_update')
+    assert resp.status_code == 502
+
+
+def test_version_route_returns_app_version(client):
+    assert client.get('/api/version').get_json()['version'] == app_module.APP_VERSION

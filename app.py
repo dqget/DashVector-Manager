@@ -5,6 +5,9 @@ DashVector 可视化工具 — Flask 后端
 提供阿里云 DashVector 向量数据库的可视化管理 API
 """
 
+import functools
+import hashlib
+import html as html_lib
 import json
 import logging
 import math
@@ -13,12 +16,18 @@ import platform
 import random
 import re
 import shutil
+import socket
+import subprocess
 import sys
+import tempfile
 import threading
+import time
 import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
+import xml.etree.ElementTree as ET
 from flask import Flask, request, jsonify, render_template
 
 # 尝试导入 numpy（用于 PCA 降维可视化）
@@ -75,9 +84,411 @@ def add_cors_headers(resp):
     # 回显具体来源而非 *，同时声明按 Origin 变化，避免缓存串味
     resp.headers['Access-Control-Allow-Origin'] = origin
     resp.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
-    resp.headers['Access-Control-Allow-Headers'] = 'Content-Type'
+    resp.headers['Access-Control-Allow-Headers'] = 'Content-Type, X-DVM-Client'
     resp.headers.add('Vary', 'Origin')
     return resp
+
+
+# ============================================================
+#  应用版本与更新检查
+# ============================================================
+
+# 当前版本号：CI 打包时由 git tag 生成 _version.py（见 build.yml）优先使用；
+# 日常构建与源码运行回退到仓库内提交的 version.py（发版时同步更新）
+try:
+    from _version import APP_VERSION
+except ImportError:
+    from version import APP_VERSION
+
+# 更新源仓库（GitHub Releases），可用环境变量 DVM_GITHUB_REPO 覆盖
+GITHUB_REPO = os.environ.get('DVM_GITHUB_REPO', 'dqget/DashVector-Manager')
+
+# 自动更新只处理 Windows 打包产物；资产名需与 build.yml 的 PyInstaller --name 一致
+UPDATE_ASSET_NAME = 'DashVector-Manager.exe'
+UPDATE_CHECKSUMS_NAME = 'SHA256SUMS'
+UPDATE_MAX_BYTES = 200 * 1024 * 1024        # 安装包大小上限
+UPDATE_CHECKSUMS_MAX_BYTES = 64 * 1024      # 校验清单大小上限
+UPDATE_TAG_PATTERN = re.compile(r'^[A-Za-z0-9._-]+$')
+UPDATE_CLIENT_HEADER = 'X-DVM-Client'       # 自定义头：触发预检，挡掉跨站提交
+
+# 下载地址只允许 HTTPS + 固定主机；重定向逐跳复用同一校验
+ALLOWED_UPDATE_HOSTS = {'github.com', 'objects.githubusercontent.com', 'api.github.com'}
+
+_update_lock = threading.RLock()
+
+
+class UpdateError(RuntimeError):
+    """更新流程中的可预期错误（校验失败、来源不可信等）"""
+
+
+def parse_version(version_str):
+    """
+    解析版本号为可比较的元组，如 'v1.2.3' -> (1, 2, 3)。
+    忽略预发布等非数字后缀（'-beta.1'），位数不足补 0。
+    """
+    s = (version_str or '').strip().lstrip('vV')
+    parts = []
+    for seg in s.split('.')[:3]:
+        num = ''
+        for ch in seg:
+            if ch.isdigit():
+                num += ch
+            else:
+                break
+        parts.append(int(num) if num else 0)
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def _normalize_tag(tag):
+    """校验 Release tag 只包含安全字符，避免拼出非法/越权 URL"""
+    value = (tag or '').strip()
+    if not value or not UPDATE_TAG_PATTERN.fullmatch(value):
+        raise UpdateError(f'更新源版本号异常：{value!r}')
+    return value
+
+
+# ---- 自动更新（仅 Windows 打包模式：下载新 exe -> 校验 -> 替换 -> 重启）----
+
+def _is_frozen_windows():
+    """是否为 Windows 打包（exe）运行模式"""
+    return sys.platform == 'win32' and getattr(sys, 'frozen', False)
+
+
+def _current_exe_path():
+    """当前运行的可执行文件绝对路径（测试中可替换）"""
+    return os.path.abspath(sys.executable)
+
+
+def can_auto_update():
+    """自动替换安装包需满足：Windows 打包模式 + exe 所在目录可写"""
+    if not _is_frozen_windows():
+        return False
+    try:
+        # 用临时文件探测目录可写性，避免在安装目录留下探针文件
+        fd, probe = tempfile.mkstemp(prefix='.dvm-write-', dir=get_base_dir())
+        os.close(fd)
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+class UpdateState:
+    """更新状态（后台线程写、接口读，读写都经 _update_lock）"""
+    status = 'idle'        # idle / downloading / downloaded / applying / error
+    progress = 0           # 百分比 0-100；-1 表示未知总大小
+    error = None
+    version = None         # 已下载版本号
+    sha256 = None          # 已下载安装包的 sha256
+    size = 0               # 已下载安装包字节数
+
+
+def _set_update_state(**fields):
+    with _update_lock:
+        for key, value in fields.items():
+            setattr(UpdateState, key, value)
+
+
+# 最新 Release 信息进程内缓存（避免检查+下载重复请求触发 GitHub 限流）
+_release_cache = {'time': 0, 'data': None}
+
+
+def _validate_update_url(url):
+    """只放行 HTTPS + 白名单主机，防止明文降级与任意主机下载"""
+    parsed = urllib.parse.urlsplit(url or '')
+    if parsed.scheme != 'https' or (parsed.hostname or '').lower() not in ALLOWED_UPDATE_HOSTS:
+        raise UpdateError(f'更新地址不在允许的 HTTPS 范围内：{url}')
+    return url
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """GitHub 资产会 302 到对象存储：每一跳都重新校验 scheme 与主机"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_update_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_UPDATE_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
+def _open_update_url(url, timeout, headers=None):
+    """带 URL 校验的下载请求入口（测试可 monkeypatch）"""
+    _validate_update_url(url)
+    req = urllib.request.Request(
+        url, headers=headers or {'User-Agent': 'DashVector-Manager'})
+    return _UPDATE_OPENER.open(req, timeout=timeout)
+
+
+def fetch_latest_release():
+    """
+    拉取最新 Release 信息（带 60 秒进程内缓存，检查与下载共用一份）。
+    优先走 GitHub API；匿名限流（403）时回退到 releases.atom 订阅源。
+    注意：atom 回退结果不含资产列表，下载时按固定命名规则拼地址。
+    """
+    now = time.time()
+    if _release_cache['data'] is not None and now - _release_cache['time'] < 60:
+        return _release_cache['data']
+
+    headers = {
+        'User-Agent': 'DashVector-Manager',
+        'Accept': 'application/vnd.github+json',
+    }
+    try:
+        with _open_update_url(
+                f'https://api.github.com/repos/{GITHUB_REPO}/releases/latest',
+                timeout=8, headers=headers) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+    except urllib.error.HTTPError as e:
+        if e.code != 403:
+            raise
+        data = _fetch_latest_release_from_atom()
+
+    _release_cache['time'] = now
+    _release_cache['data'] = data
+    return data
+
+
+def _fetch_latest_release_from_atom():
+    """解析 releases.atom 订阅源，返回与 API 结构兼容的最小 Release 字典"""
+    with _open_update_url(
+            f'https://github.com/{GITHUB_REPO}/releases.atom', timeout=8) as resp:
+        root = ET.fromstring(resp.read().decode('utf-8'))
+    ns = {'a': 'http://www.w3.org/2005/Atom'}
+    entry = root.find('a:entry', ns)
+    if entry is None:
+        raise UpdateError('更新源信息异常（atom 无条目）')
+
+    # 注意：atom 的 <title> 是 Release 标题（可能被自定义为 "Release v1.1.1"），
+    # 必须从 tag 链接或 entry id 取 tag，不能用 title 当版本号。
+    link = entry.find('a:link', ns)
+    href = link.get('href') if link is not None else ''
+    tag = ''
+    match = re.search(r'/releases/tag/([^/?#]+)', href or '')
+    if match:
+        tag = urllib.parse.unquote(match.group(1))
+    else:
+        entry_id = entry.findtext('a:id', '', ns) or ''
+        tag = urllib.parse.unquote(entry_id.rsplit('/', 1)[-1])
+    tag = _normalize_tag(tag)
+
+    # atom 的发布说明是 HTML，去标签转纯文本
+    notes_html = entry.findtext('a:content', '', ns) or ''
+    notes = html_lib.unescape(re.sub(r'<[^>]+>', '', notes_html)).strip()
+    return {
+        'tag_name': tag,
+        'html_url': href or f'https://github.com/{GITHUB_REPO}/releases',
+        'body': notes,
+        'assets': [],     # atom 不提供资产列表
+    }
+
+
+def _parse_sha256sums(text):
+    """解析 `sha256sum` 格式清单，返回 {文件名: sha256}"""
+    sums = {}
+    for line in (text or '').splitlines():
+        parts = line.strip().split()
+        if len(parts) < 2:
+            continue
+        digest = parts[0].lower()
+        name = os.path.basename(parts[-1].lstrip('*'))
+        if re.fullmatch(r'[0-9a-f]{64}', digest):
+            sums[name] = digest
+    return sums
+
+
+def _read_checksums(release, tag):
+    """下载并解析 Release 附带的 SHA256SUMS（API 与 atom 路径共用）"""
+    asset = next((a for a in release.get('assets', [])
+                  if a.get('name') == UPDATE_CHECKSUMS_NAME), None)
+    if asset is not None:
+        url = asset.get('browser_download_url') or ''
+    else:
+        url = f'https://github.com/{GITHUB_REPO}/releases/download/{tag}/{UPDATE_CHECKSUMS_NAME}'
+    try:
+        with _open_update_url(url, timeout=15) as resp:
+            raw = resp.read(UPDATE_CHECKSUMS_MAX_BYTES + 1)
+    except Exception as exc:
+        raise UpdateError(
+            f'未能获取 SHA256SUMS 校验清单（{exc}），已拒绝自动更新，请前往 Release 页面手动下载') from exc
+    if len(raw) > UPDATE_CHECKSUMS_MAX_BYTES:
+        raise UpdateError('校验清单异常（超出大小上限），已拒绝自动更新，请前往 Release 页面手动下载')
+    return _parse_sha256sums(raw.decode('utf-8', 'replace'))
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _remove_file(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _download_update_worker():
+    """后台下载最新版 Windows 安装包到 exe 同目录（.new 结尾），校验通过才落盘"""
+    dest = os.path.join(get_base_dir(), UPDATE_ASSET_NAME + '.new')
+    part = dest + '.part'
+    try:
+        release = fetch_latest_release()
+        tag = _normalize_tag(release.get('tag_name') or '')
+        version = tag.lstrip('vV')
+
+        asset = next((a for a in release.get('assets', [])
+                      if a.get('name') == UPDATE_ASSET_NAME), None)
+        if asset is not None:
+            download_url = asset.get('browser_download_url') or ''
+            asset_size = int(asset.get('size') or 0)
+            digest = (asset.get('digest') or '').lower()
+            asset_digest = digest[len('sha256:'):] if digest.startswith('sha256:') else None
+        else:
+            # atom 回退不含资产信息：按固定命名规则拼地址，哈希仍从 SHA256SUMS 取
+            download_url = (f'https://github.com/{GITHUB_REPO}/releases/download/'
+                            f'{tag}/{UPDATE_ASSET_NAME}')
+            asset_size = 0
+            asset_digest = None
+
+        if asset_size > UPDATE_MAX_BYTES:
+            raise UpdateError('安装包超出大小上限（200MB），已放弃自动更新')
+
+        expect_sha256 = _read_checksums(release, tag).get(UPDATE_ASSET_NAME)
+        if not expect_sha256:
+            # 没有校验清单就不自动安装，避免运行未经完整性校验的二进制
+            raise UpdateError('Release 未提供 SHA256SUMS 校验清单，已拒绝自动更新，请前往 Release 页面手动下载')
+        if asset_digest and asset_digest != expect_sha256:
+            raise UpdateError('安装包校验信息不一致（digest 与 SHA256SUMS 不符），已放弃自动更新')
+
+        # 清理上一轮可能残留的包，避免把旧文件当成新下载
+        _remove_file(part)
+        _remove_file(dest)
+
+        sha = hashlib.sha256()
+        done = 0
+        with _open_update_url(download_url, timeout=120) as resp, open(part, 'wb') as f:
+            raw_length = resp.headers.get('Content-Length')
+            total = int(raw_length) if str(raw_length or '').isdigit() else 0
+            if total > UPDATE_MAX_BYTES:
+                raise UpdateError('安装包超出大小上限（200MB），已放弃自动更新')
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                done += len(chunk)
+                if done > UPDATE_MAX_BYTES:
+                    raise UpdateError('安装包超出大小上限（200MB），已中止下载')
+                f.write(chunk)
+                sha.update(chunk)
+                UpdateState.progress = round(done * 100 / total, 1) if total else -1
+
+        if asset_size and done != asset_size:
+            raise UpdateError(f'安装包大小校验失败（期望 {asset_size} 字节，实际 {done} 字节）')
+        actual_sha256 = sha.hexdigest()
+        if actual_sha256 != expect_sha256:
+            raise UpdateError('安装包校验失败（sha256 不匹配），已放弃本次更新')
+        with open(part, 'rb') as f:
+            if f.read(2) != b'MZ':
+                raise UpdateError('安装包格式异常（不是有效的 Windows 可执行文件）')
+
+        os.replace(part, dest)
+        _set_update_state(
+            status='downloaded', progress=100, error=None,
+            version=version, sha256=expect_sha256, size=done)
+    except Exception as exc:
+        _remove_file(part)
+        _remove_file(dest)
+        _set_update_state(status='error', error=str(exc))
+
+
+def _verify_update_file(path, expect_sha256, expect_size):
+    """apply 前复验：大小、sha256、PE 头（防止下载后文件被替换）"""
+    if not os.path.isfile(path):
+        raise UpdateError('新版本安装包不存在，请重新下载')
+    if not expect_sha256:
+        raise UpdateError('缺少更新包校验信息，请重新下载')
+    if expect_size:
+        actual_size = os.path.getsize(path)
+        if actual_size != expect_size:
+            raise UpdateError(f'安装包大小校验失败（期望 {expect_size} 字节，实际 {actual_size} 字节），请重新下载')
+    if _sha256_file(path) != expect_sha256:
+        raise UpdateError('安装包校验失败（sha256 不匹配），请重新下载')
+    with open(path, 'rb') as f:
+        if f.read(2) != b'MZ':
+            raise UpdateError('安装包格式异常（不是有效的 Windows 可执行文件），请重新下载')
+
+
+def _schedule_restart(exe):
+    """拉起新进程后退出当前进程（延迟 1 秒让接口响应先送达前端）"""
+    def _restart():
+        time.sleep(1.0)
+        try:
+            subprocess.Popen([exe, '--update-restart'])
+        except OSError as exc:
+            # 启动失败时保留旧进程，避免用户既没有窗口也没有进程
+            _set_update_state(status='error', error=f'启动新版本失败：{exc}')
+            return
+        os._exit(0)                  # 立即退出旧进程（释放 8899 端口）
+
+    threading.Thread(target=_restart, daemon=True).start()
+
+
+def cleanup_update_files(final=False):
+    """
+    清理自动更新残留。
+      - 启动阶段（final=False）：只删未完成的 .part 与未校验的 .new，
+        保留 .old 备份，供新版本启动失败时人工回退。
+      - 健康启动后（final=True）：确认当前 exe 存在且非空，才删除 .old。
+    """
+    if not _is_frozen_windows():
+        return
+    base = get_base_dir()
+    stale = [UPDATE_ASSET_NAME + '.new.part']
+    if not final:
+        stale.append(UPDATE_ASSET_NAME + '.new')
+    for name in stale:
+        _remove_file(os.path.join(base, name))
+
+    if not final:
+        return
+    exe = _current_exe_path()
+    if os.path.isfile(exe) and os.path.getsize(exe) > 0:
+        _remove_file(exe + '.old')
+
+
+# ============================================================
+#  本地请求校验（挡掉跨站触发更新/打开链接）
+# ============================================================
+
+def is_local_request():
+    """
+    状态变更接口的来源校验：
+      - 带 Origin / Referer 时，必须是本机回环地址；
+      - 必须带自定义头 X-DVM-Client（浏览器跨站请求需要预检，CORS 只放行本地来源）。
+    """
+    origin = request.headers.get('Origin')
+    if origin and not is_local_origin(origin):
+        return False
+    referer = request.headers.get('Referer')
+    if referer and not is_local_origin(referer):
+        return False
+    return request.headers.get(UPDATE_CLIENT_HEADER) == '1'
+
+
+def require_local_request(view):
+    """装饰器：非本地来源直接 403"""
+    @functools.wraps(view)
+    def wrapper(*args, **kwargs):
+        if not is_local_request():
+            return jsonify({'error': '拒绝非本地来源的请求'}), 403
+        return view(*args, **kwargs)
+    return wrapper
 
 
 # ============================================================
@@ -944,7 +1355,7 @@ def validate_filter_expression(expression):
 @app.route('/')
 def index():
     """返回前端页面"""
-    return render_template('index.html')
+    return render_template('index.html', app_version=APP_VERSION)
 
 
 # ============================================================
@@ -1743,12 +2154,160 @@ def generate_random_vector(dimension):
 
 
 # ============================================================
+#  路由 - 版本与更新检查
+# ============================================================
+
+@app.route('/api/version')
+def get_version():
+    """返回当前应用版本号"""
+    return jsonify({'version': APP_VERSION})
+
+
+@app.route('/api/check_update')
+def check_update():
+    """
+    检查 GitHub Releases 上的最新正式版。
+    拉取最新 Release 的 tag 与发布说明，与本地 APP_VERSION 比较，
+    由前端决定如何提示（发现新版本弹窗 / 已是最新 toast）。
+    can_auto_update 标识当前环境是否支持自动替换安装包（Windows 打包模式）。
+    """
+    if not GITHUB_REPO or '/' not in GITHUB_REPO:
+        return jsonify({'error': '未配置更新源仓库（GITHUB_REPO）'}), 500
+
+    try:
+        data = fetch_latest_release()
+        latest_version = _normalize_tag(data.get('tag_name') or '').lstrip('vV')
+    except Exception as e:
+        return jsonify({'error': f'检查更新失败，无法访问更新源：{e}'}), 502
+
+    return jsonify({
+        'current_version': APP_VERSION,
+        'latest_version': latest_version,
+        'has_update': parse_version(latest_version) > parse_version(APP_VERSION),
+        'release_url': data.get('html_url'),
+        'release_notes': data.get('body') or '',
+        'published_at': data.get('published_at'),
+        'can_auto_update': can_auto_update(),
+    })
+
+
+@app.route('/api/download_update', methods=['POST'])
+@require_local_request
+def download_update():
+    """后台线程下载最新版安装包（仅 Windows 打包模式），进度经 /api/download_progress 查询"""
+    if not can_auto_update():
+        return jsonify({'error': '当前环境不支持自动更新（需 Windows 打包模式且目录可写）'}), 400
+    with _update_lock:
+        if UpdateState.status in ('downloading', 'applying'):
+            return jsonify({'ok': True})     # 已在下载/安装中，直接返回
+        UpdateState.status = 'downloading'
+        UpdateState.progress = 0
+        UpdateState.error = None
+        UpdateState.version = None
+        UpdateState.sha256 = None
+        UpdateState.size = 0
+    threading.Thread(target=_download_update_worker, daemon=True).start()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/download_progress')
+def download_progress():
+    """查询更新包下载进度"""
+    return jsonify({
+        'status': UpdateState.status,
+        'progress': UpdateState.progress,
+        'error': UpdateState.error,
+    })
+
+
+@app.route('/api/apply_update', methods=['POST'])
+@require_local_request
+def apply_update():
+    """
+    用已下载并通过校验的新版本替换当前 exe 并重启。
+    Windows 允许重命名运行中的 exe（不允许覆盖），因此走三步交换：
+    当前 exe -> .old；.new -> 当前 exe；拉起新进程后退出旧进程。
+    任何一步失败都必须把 .old 还原，避免安装目录里没有可执行文件。
+    """
+    if not _is_frozen_windows():
+        return jsonify({'error': '当前环境不支持自动更新'}), 400
+
+    with _update_lock:
+        if UpdateState.status != 'downloaded':
+            return jsonify({'error': '当前没有已下载完成的更新包，请先下载'}), 400
+        UpdateState.status = 'applying'
+        UpdateState.error = None
+        target_version = UpdateState.version
+        expect_sha256 = UpdateState.sha256
+        expect_size = UpdateState.size
+
+    exe = _current_exe_path()
+    new_exe = exe + '.new'
+    old_exe = exe + '.old'
+
+    # 安装前复验，防止下载完成后文件被替换（TOCTOU）
+    try:
+        _verify_update_file(new_exe, expect_sha256, expect_size)
+    except UpdateError as e:
+        _remove_file(new_exe)
+        _set_update_state(status='error', error=str(e))
+        return jsonify({'error': str(e)}), 400
+
+    try:
+        _remove_file(old_exe)
+        os.rename(exe, old_exe)      # 运行中的 exe 可重命名
+        try:
+            os.rename(new_exe, exe)
+        except OSError:
+            os.rename(old_exe, exe)  # 回滚，保证 exe 始终存在
+            raise
+    except OSError as e:
+        _set_update_state(status='error', error=str(e))
+        return jsonify({'error': f'替换安装包失败（目录可能不可写或文件被占用）：{e}'}), 500
+
+    _schedule_restart(exe)
+    return jsonify({'ok': True, 'version': target_version})
+
+
+@app.route('/api/open_url', methods=['POST'])
+@require_local_request
+def open_url():
+    """用系统默认浏览器打开项目仓库链接（pywebview 窗口内 JS 无法可靠跳转）"""
+    data = request.get_json(silent=True) or {}
+    url = str(data.get('url') or '').strip()
+    # 只允许项目仓库地址，避免被当成通用"打开任意链接"的入口
+    allowed_prefix = f'https://github.com/{GITHUB_REPO}'.lower()
+    normalized = url.lower()
+    if not (normalized == allowed_prefix or normalized.startswith(allowed_prefix + '/')):
+        return jsonify({'error': '仅允许打开项目仓库链接'}), 400
+    webbrowser.open(url)
+    return jsonify({'ok': True})
+
+
+# ============================================================
 # 启动 - pywebview 原生窗口
 # ============================================================
+
+def wait_for_port_free(port=8899, timeout=15):
+    """
+    等待 8899 端口空闲：更新重启时旧进程可能尚未完全退出。
+    用"能否连上"判断占用（Windows 下 SO_REUSEADDR 允许绑定已占用端口，不能作为判据）。
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=0.5):
+                time.sleep(0.5)      # 仍有服务在监听，继续等
+        except OSError:
+            return True
+    return False
+
 
 def start_flask():
     """初始化配置存储后在后台线程启动 Flask 服务"""
     init_config_storage()
+    if '--update-restart' in sys.argv:
+        wait_for_port_free()
     # 打包/桌面模式下必须关闭 debug 与 reloader，
     # reloader 会拉起子进程导致 PyInstaller 打包后闪退
     app.run(host='127.0.0.1', port=8899, debug=False)
@@ -1783,6 +2342,9 @@ if __name__ == '__main__':
     import threading
     import webview
 
+    # 启动阶段只清理未完成的下载残留，.old 备份等健康启动后再删
+    cleanup_update_files()
+
     threading.Thread(target=start_flask, daemon=True).start()
     print()
     print('=' * 60)
@@ -1799,6 +2361,8 @@ if __name__ == '__main__':
             height=820,
             min_size=(960, 640)
         )
+        # Flask 已就绪且窗口已创建，确认当前 exe 存在后才删除上一版本备份
+        cleanup_update_files(final=True)
         webview.start()
     else:
         print('Flask 服务启动失败，请检查端口 8899 是否被占用')

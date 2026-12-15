@@ -38,6 +38,13 @@
             --mono: 'SF Mono', 'Fira Code', 'Consolas', 'Courier New', monospace;
         }
 
+        /* ---- 暗色主题下应用内少量无法走变量的硬编码颜色 ----
+           （暗色调色板与切换过渡动画由设置组件 static/components/settings/settings.css 提供） */
+        [data-theme="dark"] .data-table tr:hover td { background: #22262e; }
+        [data-theme="dark"] .icon-btn:hover { background: rgba(255,255,255,0.1); }
+        [data-theme="dark"] .loading-overlay { background: rgba(17,19,24,0.7); }
+        [data-theme="dark"] .modal-overlay { background: rgba(0,0,0,0.6); }
+
         body {
             font-family: var(--font);
             background: var(--bg);
@@ -88,6 +95,18 @@
         }
         .connected .status-dot { background: var(--success); }
         .disconnected .status-dot { background: var(--text-muted); }
+        .version-badge {
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 13px;
+            font-weight: 500;
+            background: var(--border-light);
+            color: var(--text-muted);
+            cursor: pointer;
+            user-select: none;
+            transition: all .15s;
+        }
+        .version-badge:hover { background: var(--primary-light); color: var(--primary); }
 
         /* ---- 主布局 ---- */
         .main-layout {
@@ -436,6 +455,28 @@
         }
         .confirm-message b { color: var(--text); font-weight: 600; }
         .confirm-message .confirm-warn { color: var(--error); }
+        /* 更新提示弹窗：发布说明（纯文本渲染，可滚动） */
+        .confirm-message .update-notes {
+            max-height: 180px; overflow-y: auto;
+            margin-bottom: 10px; padding: 10px 12px;
+            background: var(--bg); border-radius: var(--radius-sm);
+            white-space: pre-wrap; word-break: break-word;
+            font-size: 12.5px; color: var(--text-secondary);
+            text-align: left;
+        }
+        .confirm-message .update-hint { font-size: 12.5px; color: var(--text-muted); }
+        /* 自动更新下载进度条 */
+        .update-progress-track {
+            height: 8px; border-radius: 4px;
+            background: var(--border-light); overflow: hidden;
+            margin: 6px 0 10px;
+        }
+        .update-progress-bar {
+            height: 100%; width: 0;
+            background: var(--primary); border-radius: 4px;
+            transition: width .3s ease;
+        }
+        #update-progress-text { font-size: 12.5px; color: var(--text-muted); }
         .confirm-footer {
             padding: 20px 24px 24px;
             display: flex; gap: 10px;
@@ -460,6 +501,7 @@
         .toast-success { background: var(--success); color: #fff; }
         .toast-error { background: var(--error); color: #fff; }
         .toast-info { background: var(--secondary); color: #fff; }
+        .toast-warning { background: var(--warning); color: #fff; }
         @keyframes slideIn {
             from { transform: translateX(100%); opacity: 0; }
             to { transform: translateX(0); opacity: 1; }
@@ -568,6 +610,16 @@
             border-bottom: 1px solid var(--border-light);
         }
 
+        /* ---- 头部图标按钮（设置入口） ---- */
+        .header-icon-btn {
+            width: 32px; height: 32px; border-radius: 50%;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 16px; color: var(--text-secondary);
+            background: none; border: none; cursor: pointer; transition: all .15s;
+        }
+        .header-icon-btn:hover { background: var(--primary-light); color: var(--primary); }
+        .header-icon-btn:active { transform: scale(0.92); }
+
         /* ---- 过滤表达式构造器 ---- */
         .filter-builder { display: flex; flex-direction: column; gap: 10px; }
         .filter-builder-bar {
@@ -622,6 +674,17 @@
             border-radius: 4px; word-break: break-all;
         }
     </style>
+    <script>
+        // 设置组件资源基址：Flask 场景（8899 端口）同源加载；
+        // 静态预览场景（其他端口/直开页面）从本地 Flask 服务加载
+        (function () {
+            var onAppServer = /^(localhost|127\.0\.0\.1):8899$/.test(location.host);
+            window.DVM_ASSET_BASE = onAppServer ? '' : 'http://localhost:8899';
+            var base = window.DVM_ASSET_BASE;
+            document.write('<link rel="stylesheet" href="' + base + '/static/components/settings/settings.css">');
+            document.write('<script src="' + base + '/static/components/settings/theme-early.js"><\/script>');
+        })();
+    </script>
 </head>
 <body>
 <div id="app">
@@ -632,6 +695,8 @@
             <span class="header-title">DashVector-Manager</span>
         </div>
         <div class="header-right">
+            <div id="version-badge" class="version-badge" title="打开设置查看版本与更新">v{{ app_version }}</div>
+            <button class="header-icon-btn" id="settings-btn" title="设置">⚙</button>
             <div id="connection-badge" class="connection-badge disconnected">
                 <span class="status-dot"></span>
                 <span id="connection-text">未连接</span>
@@ -768,6 +833,8 @@
     </div>
 </div>
 
+<!-- 全局设置弹窗由 /static/components/settings/settings.js 动态注入（见底部接入代码） -->
+
 <!-- ==================== 二次确认弹窗 ==================== -->
 <div class="modal-overlay" id="confirm-modal">
     <div class="modal confirm-modal">
@@ -783,12 +850,29 @@
     </div>
 </div>
 
+<!-- ==================== 自动更新进度弹窗 ==================== -->
+<div class="modal-overlay" id="update-modal">
+    <div class="modal confirm-modal">
+        <div class="confirm-body">
+            <div class="confirm-icon" style="background: var(--primary-light); color: var(--primary);">↓</div>
+            <div class="confirm-title" id="update-modal-title">正在下载更新</div>
+            <div class="confirm-message">
+                <div class="update-progress-track"><div class="update-progress-bar" id="update-progress-bar"></div></div>
+                <div id="update-progress-text">准备下载...</div>
+            </div>
+        </div>
+    </div>
+</div>
+
 <!-- ==================== Toast & Loading ==================== -->
 <div class="toast-container" id="toast-container"></div>
 <div class="loading-overlay" id="loading-overlay">
     <div class="spinner"></div>
     <span class="loading-text" id="loading-text">加载中...</span>
 </div>
+
+<!-- 全局设置组件（资源基址判定见 head 内脚本，需在主脚本前加载完成） -->
+<script>document.write('<script src="' + (window.DVM_ASSET_BASE || '') + '/static/components/settings/settings.js"><\/script>');</script>
 
 <script>
 // ================================================================
@@ -830,7 +914,8 @@ const API_BASE = (location.origin.startsWith('http://localhost:8899') || locatio
     : 'http://localhost:8899';
 
 async function apiCall(method, url, body) {
-    const opts = { method, headers: { 'Content-Type': 'application/json' } };
+    // X-DVM-Client 让状态变更接口能识别本地客户端：跨站请求需要预检，CORS 只放行本地来源
+    const opts = { method, headers: { 'Content-Type': 'application/json', 'X-DVM-Client': '1' } };
     if (body) opts.body = JSON.stringify(body);
     let resp;
     try {
@@ -874,7 +959,8 @@ function showModal(id) { document.getElementById(id).classList.add('show'); }
 function hideModal(id) { document.getElementById(id).classList.remove('show'); }
 
 // 通用二次确认弹窗（Promise 化，替代原生 confirm）
-// Esc 取消；回车/空格跟随焦点按钮的原生行为——危险操作默认聚焦"取消"，避免回车误确认
+// Esc / 点击遮罩 = null（仅关闭，不表达"取消操作"）；回车/空格跟随焦点按钮的原生行为
+// ——危险操作默认聚焦"取消"，避免回车误确认
 function showConfirm({ title = '确认操作', message = '', confirmText = '确认', cancelText = '取消', danger = true, icon = '⚠' } = {}) {
     return new Promise(resolve => {
         const modal = document.getElementById('confirm-modal');
@@ -897,11 +983,11 @@ function showConfirm({ title = '确认操作', message = '', confirmText = '确�
             resolve(result);
         };
         const onKey = e => {
-            if (e.key === 'Escape') cleanup(false);
+            if (e.key === 'Escape') cleanup(null);
         };
         okBtn.onclick = () => cleanup(true);
         cancelBtn.onclick = () => cleanup(false);
-        modal.onclick = e => { if (e.target === modal) cleanup(false); };
+        modal.onclick = e => { if (e.target === modal) cleanup(null); };
         document.addEventListener('keydown', onKey);
         (danger ? cancelBtn : okBtn).focus();
     });
@@ -929,6 +1015,164 @@ function formatJson(obj) {
     try {
         return JSON.stringify(obj, null, 2);
     } catch { return String(obj); }
+}
+
+// ================================================================
+//  全局设置组件接入（组件本体见 /static/components/settings/settings.js）
+// ================================================================
+
+/** 图表文字/网格颜色跟随主题，已有图表实例立即刷新 */
+function applyChartTheme() {
+    if (!window.Chart) return;
+    const dark = document.documentElement.dataset.theme === 'dark';
+    Chart.defaults.color = dark ? '#a3adb9' : '#6b7280';
+    Chart.defaults.borderColor = dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
+    Object.values(state.charts).forEach(c => { if (c) c.update(); });
+}
+
+// 接入设置组件：注入适配器（api / toast / 版本来源）与联动回调（更新引导、主题变化）
+DVMSettings.init({
+    appName: 'DashVector-Manager',
+    api: {
+        get: url => apiCall('GET', url),
+        post: (url, body) => apiCall('POST', url, body),
+    },
+    toast: showToast,
+    version: () => state.appVersion || '',
+    links: [
+        { label: '🏠 项目主页', url: 'https://github.com/dqget/DashVector-Manager' },
+        { label: '📚 使用文档', url: 'https://github.com/dqget/DashVector-Manager/blob/main/README.md' },
+        { label: '🚀 版本发布', url: 'https://github.com/dqget/DashVector-Manager/releases' },
+    ],
+    onGoUpdate: data => promptUpdateFlow(data, true),
+    onThemeChange: applyChartTheme,
+});
+
+// 设置入口：头部齿轮按钮（版本徽标入口见 initVersionBadge）
+document.getElementById('settings-btn').onclick = () => DVMSettings.open('appearance');
+
+// ================================================================
+//  版本检查与更新提示（更新源：GitHub Releases，见后端 /api/check_update）
+// ================================================================
+const ignoreUpdateKey = v => `IgnoreUpdateVersion_${v}`;
+
+async function checkUpdate(manual = false) {
+    let data;
+    try {
+        data = await apiCall('GET', '/api/check_update');
+    } catch (e) {
+        // 自动检查静默失败，手动检查才提示错误
+        if (manual) showToast(e.message, 'error');
+        return;
+    }
+
+    if (!data.has_update) {
+        if (manual) showToast(`当前已是最新版本 (v${data.latest_version})`, 'success');
+        return;
+    }
+
+    promptUpdateFlow(data, manual);
+}
+
+// 发现新版本的引导流程（确认弹窗 + 更新/忽略），供启动自动检查与设置页共用
+async function promptUpdateFlow(data, manual = false) {
+    // 该版本已被用户忽略：自动检查不再打扰，手动检查仍会提示
+    if (!manual && localStorage.getItem(ignoreUpdateKey(data.latest_version))) return;
+
+    const canAuto = !!data.can_auto_update;
+    const notes = escapeHtml(data.release_notes || '').trim();
+    // 版本号来自远端 tag，进入 innerHTML 前统一转义
+    const latest = escapeHtml(data.latest_version || '');
+    const current = escapeHtml(data.current_version || '');
+    const message =
+        (notes ? `<div class="update-notes">${notes}</div>` : '') +
+        `当前 v${current} → 最新 v${latest}。` +
+        `<div class="update-hint">${canAuto
+            ? '点击"立即更新"将自动下载并替换安装包，完成后自动重启应用。'
+            : '点击"前往下载"打开 Release 页面，下载新版本后替换安装。'}</div>`;
+
+    const ok = await showConfirm({
+        title: `发现新版本：v${latest}`,
+        message,
+        confirmText: canAuto ? '立即更新' : '前往下载',
+        cancelText: '忽略该版本',
+        danger: false,
+        icon: '↑',
+    });
+
+    if (ok) {
+        if (canAuto) {
+            performAutoUpdate(data);
+        } else {
+            // pywebview 窗口内 window.open 不可靠，走后端用系统浏览器打开
+            apiCall('POST', '/api/open_url', { url: data.release_url })
+                .catch(e => showToast(e.message, 'error'));
+        }
+    } else if (ok === false) {
+        // 只有点"忽略该版本"才写忽略标记；Esc / 点遮罩（null）仅关闭弹窗
+        localStorage.setItem(ignoreUpdateKey(data.latest_version), '1');
+        if (manual) showToast(`已忽略 v${data.latest_version}，可在设置的「关于」页重新检查`, 'info');
+    }
+}
+
+// 自动更新流程：后台下载（轮询进度）→ 替换安装包 → 应用重启
+async function performAutoUpdate(data) {
+    const bar = document.getElementById('update-progress-bar');
+    const text = document.getElementById('update-progress-text');
+    document.getElementById('update-modal-title').textContent = `正在更新到 v${data.latest_version}`;
+    bar.style.width = '0%';
+    text.textContent = '正在下载安装包...';
+    showModal('update-modal');
+
+    try {
+        await apiCall('POST', '/api/download_update');
+
+        // 轮询下载进度（最长等待 15 分钟）
+        const deadline = Date.now() + 15 * 60 * 1000;
+        let downloaded = false;
+        while (Date.now() < deadline) {
+            await new Promise(r => setTimeout(r, 400));
+            const p = await apiCall('GET', '/api/download_progress');
+            if (p.status === 'error') throw new Error(p.error || '下载失败');
+            if (p.status === 'downloaded') { downloaded = true; break; }
+            const pct = p.progress >= 0 ? Math.round(p.progress) : 0;
+            bar.style.width = pct + '%';
+            text.textContent = p.progress >= 0 ? `正在下载安装包 ${pct}%` : '正在下载安装包...';
+        }
+        // 超时不一定代表下载完成，必须确认状态后才能替换安装包
+        if (!downloaded) throw new Error('下载超时，请重试');
+
+        bar.style.width = '100%';
+        text.textContent = '下载完成，正在替换安装包...';
+        await apiCall('POST', '/api/apply_update');
+        text.textContent = '更新完成，应用即将重启...';
+        // 后端进程退出后窗口会自动关闭；万一未退出则提示手动处理
+        setTimeout(() => {
+            hideModal('update-modal');
+            showToast('应用似乎未能自动重启，请手动启动 DashVector-Manager', 'warning');
+        }, 10000);
+    } catch (e) {
+        hideModal('update-modal');
+        showToast(`自动更新失败：${e.message}。请前往 Release 页手动下载`, 'error');
+    }
+}
+
+function initVersionBadge() {
+    const badge = document.getElementById('version-badge');
+    const applyVersion = v => {
+        badge.textContent = 'v' + v;
+        state.appVersion = v;
+    };
+    // 静态预览场景下 Jinja 未渲染（占位符原样显示），回退为接口获取
+    if (badge.textContent.includes('{' + '{')) {
+        apiCall('GET', '/api/version')
+            .then(d => applyVersion(d.version))
+            .catch(() => {});
+    } else {
+        state.appVersion = badge.textContent.replace(/^v/, '');
+    }
+    // 版本徽标与齿轮均为设置入口（关于页含检查更新）
+    badge.onclick = () => DVMSettings.open('about');
 }
 
 // ================================================================
@@ -1026,9 +1270,11 @@ function formatVector(vec, maxShow = 8) {
 }
 
 function scoreColor(score) {
-    if (score >= 0.8) return '#16a34a';
-    if (score >= 0.5) return '#d97706';
-    return '#dc2626';
+    // 亮/暗主题各用一组对比度合适的颜色
+    const dark = document.documentElement.dataset.theme === 'dark';
+    if (score >= 0.8) return dark ? '#4ade80' : '#16a34a';
+    if (score >= 0.5) return dark ? '#fbbf24' : '#d97706';
+    return dark ? '#f87171' : '#dc2626';
 }
 
 // ================================================================
@@ -2813,6 +3059,11 @@ function init() {
     checkStatus();
     // 加载本地 Embedding 模型列表（全局配置，不依赖连接）
     loadEmbeddingModels();
+
+    // 版本徽标（点击打开设置-关于页）
+    initVersionBadge();
+    // 启动 2 秒后静默检查更新（自动检查失败/无更新不打扰用户）
+    setTimeout(() => checkUpdate(false), 2000);
 }
 
 document.addEventListener('DOMContentLoaded', init);

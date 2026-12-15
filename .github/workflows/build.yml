@@ -49,6 +49,12 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt pyinstaller
 
+      # 从 git tag 生成本地版本文件，打包时由 app.py 读取（发版才生成，日常构建用源码默认版本）
+      - name: Generate version file
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: echo "APP_VERSION = '${GITHUB_REF_NAME#v}'" > _version.py
+
       - name: Build
         run: >
           pyinstaller app.py
@@ -56,6 +62,7 @@ jobs:
           --name DashVector-Manager
           --icon "${{ matrix.icon }}"
           --add-data "templates${{ matrix.sep }}templates"
+          --add-data "static${{ matrix.sep }}static"
 
       # macOS 的 --windowed 会同时产出 .app 目录和裸可执行文件；
       # 目录无法直接作为 Release 附件，这里压成 zip 并清理多余产物
@@ -83,6 +90,12 @@ jobs:
         with:
           merge-multiple: true
           path: dist
+      # 生成自动更新用的校验清单（客户端下载后必须校验 sha256）
+      - name: Generate SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*

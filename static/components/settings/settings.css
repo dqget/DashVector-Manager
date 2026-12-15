@@ -1,0 +1,194 @@
+/* ============================================================
+ * DVMSettings 全局设置组件样式（含主题引擎）
+ *
+ * 依赖宿主页面在 :root 提供设计变量（亮色默认值）：
+ *   --primary --primary-hover --primary-light --secondary --secondary-light
+ *   --bg --card-bg --text --text-secondary --text-muted
+ *   --border --border-light --success(-light) --warning(-light) --error(-light)
+ *   --radius --radius-sm --font
+ * 暗色调色板由本文件通过 [data-theme="dark"] 覆盖提供。
+ * 所有选择器均带 dvm- 前缀，避免与宿主页面样式冲突。
+ * ============================================================ */
+
+/* ---- 主题引擎：暗色调色板（data-theme 由 ThemeManager 控制） ---- */
+[data-theme="dark"] {
+    --primary: #ff7a1a;
+    --primary-hover: #ff8c38;
+    --primary-light: #33200f;
+    --secondary: #4096ff;
+    --secondary-light: #12233c;
+    --bg: #111318;
+    --card-bg: #1a1d23;
+    --text: #e8eaee;
+    --text-secondary: #a3adb9;
+    --text-muted: #6e7883;
+    --border: #2d323b;
+    --border-light: #232830;
+    --success: #4ade80;
+    --success-light: #16301f;
+    --warning: #fbbf24;
+    --warning-light: #322810;
+    --error: #f87171;
+    --error-light: #381c1c;
+    --shadow-sm: 0 1px 2px rgba(0,0,0,0.4);
+    --shadow: 0 2px 8px rgba(0,0,0,0.45);
+    --shadow-lg: 0 8px 24px rgba(0,0,0,0.55);
+}
+
+/* 主题切换瞬间的全局平滑过渡（350ms 后由组件移除该类，不影响日常交互） */
+html.theme-anim, html.theme-anim *, html.theme-anim *::before, html.theme-anim *::after {
+    transition: background-color .3s ease, color .3s ease,
+                border-color .3s ease, box-shadow .3s ease, fill .3s ease !important;
+}
+
+/* ---- 弹窗框架（自包含，不依赖宿主 modal 样式；层级低于常规弹窗便于叠放） ---- */
+.dvm-overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.4);
+    display: none; align-items: center; justify-content: center;
+    z-index: 999; backdrop-filter: blur(2px);
+}
+.dvm-overlay.show { display: flex; animation: dvmOverlayFade .2s ease; }
+@keyframes dvmOverlayFade { from { opacity: 0; } to { opacity: 1; } }
+
+.dvm-settings-modal {
+    background: var(--card-bg); border-radius: var(--radius);
+    box-shadow: var(--shadow-lg);
+    width: 580px; max-width: 94vw; height: 420px; max-height: 84vh;
+    display: flex; flex-direction: column; overflow: hidden;
+    animation: dvmModalIn .25s cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+@keyframes dvmModalIn {
+    from { opacity: 0; transform: scale(0.92) translateY(10px); }
+    to { opacity: 1; transform: none; }
+}
+
+.dvm-settings-header {
+    padding: 20px 24px; border-bottom: 1px solid var(--border-light);
+    display: flex; align-items: center; justify-content: space-between;
+}
+.dvm-settings-title { font-size: 16px; font-weight: 600; }
+.dvm-settings-close {
+    background: none; border: none; font-size: 20px;
+    cursor: pointer; color: var(--text-muted); padding: 4px;
+}
+.dvm-settings-close:hover { color: var(--text); }
+
+.dvm-settings-body { display: flex; flex: 1; overflow: hidden; }
+
+/* ---- 左侧导航 ---- */
+.dvm-settings-nav {
+    width: 136px; flex-shrink: 0; padding: 12px 8px;
+    border-right: 1px solid var(--border-light);
+    display: flex; flex-direction: column; gap: 4px;
+}
+.dvm-settings-nav-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 9px 12px; border-radius: var(--radius-sm);
+    background: none; border: none; cursor: pointer;
+    font-size: 13.5px; color: var(--text-secondary);
+    text-align: left; transition: all .15s; font-family: var(--font);
+}
+.dvm-settings-nav-item:hover { background: var(--bg); color: var(--text); }
+.dvm-settings-nav-item.active { background: var(--primary-light); color: var(--primary); font-weight: 600; }
+
+/* ---- 右侧内容页 ---- */
+.dvm-settings-content { flex: 1; padding: 20px 24px; overflow-y: auto; }
+.dvm-settings-pane { display: none; }
+.dvm-settings-pane.active { display: block; animation: dvmPaneIn .2s ease; }
+@keyframes dvmPaneIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.dvm-group-title {
+    font-size: 12px; font-weight: 600; color: var(--text-muted);
+    letter-spacing: .5px; margin: 4px 0 12px;
+}
+.dvm-group-title:not(:first-child) { margin-top: 26px; }
+
+/* ---- 主题选项卡片：迷你界面预览 ---- */
+.dvm-theme-options { display: flex; gap: 10px; }
+.dvm-theme-option {
+    flex: 1; display: flex; flex-direction: column; align-items: center; gap: 8px;
+    padding: 12px 10px 10px; border-radius: var(--radius);
+    border: 2px solid var(--border); background: var(--card-bg);
+    cursor: pointer; transition: all .15s; font-family: var(--font);
+}
+.dvm-theme-option:hover { border-color: var(--text-muted); }
+.dvm-theme-option.active { border-color: var(--primary); background: var(--primary-light); }
+.dvm-theme-option-name { font-size: 13px; font-weight: 500; color: var(--text); }
+.dvm-theme-option.active .dvm-theme-option-name { color: var(--primary); font-weight: 600; }
+.dvm-theme-option-desc { font-size: 11.5px; color: var(--text-muted); text-align: center; line-height: 1.4; }
+.dvm-theme-preview {
+    width: 100%; height: 46px; display: flex;
+    border-radius: 5px; overflow: hidden; border: 1px solid var(--border-light);
+}
+.dvm-tp-half { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+.dvm-tp-bar { height: 11px; flex-shrink: 0; }
+.dvm-tp-lines { flex: 1; padding: 5px 6px; display: flex; flex-direction: column; gap: 3px; }
+.dvm-tp-line { height: 4px; border-radius: 2px; }
+.dvm-tp-light { background: #ffffff; }
+.dvm-tp-light .dvm-tp-bar { background: #f0f0f0; border-bottom: 1px solid #e5e7eb; }
+.dvm-tp-light .dvm-tp-line { background: #d7dbe0; }
+.dvm-tp-dark { background: #1a1d23; }
+.dvm-tp-dark .dvm-tp-bar { background: #232830; border-bottom: 1px solid #2d323b; }
+.dvm-tp-dark .dvm-tp-line { background: #3a414d; }
+.dvm-tp-divider { width: 1px; flex-shrink: 0; background: var(--border); }
+
+/* ---- 关于页：版本信息 / 检查更新 ---- */
+.dvm-about-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 14px 16px; background: var(--bg); border-radius: var(--radius);
+}
+.dvm-about-version { font-size: 14px; font-weight: 600; }
+.dvm-about-version .dvm-version-tag { color: var(--primary); }
+.dvm-update-status {
+    font-size: 12.5px; margin-top: 4px; color: var(--text-muted);
+    min-height: 18px; line-height: 1.5; max-width: 300px;
+}
+.dvm-update-status.ok { color: var(--success); }
+.dvm-update-status.err { color: var(--error); }
+.dvm-update-status.new { color: var(--primary); font-weight: 600; }
+
+/* ---- 关于页：外部链接 ---- */
+.dvm-link-list { display: flex; flex-direction: column; gap: 8px; }
+.dvm-link-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 11px 14px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: var(--card-bg);
+    cursor: pointer; font-size: 13.5px; color: var(--text);
+    transition: all .15s; width: 100%; font-family: var(--font);
+}
+.dvm-link-item:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
+.dvm-link-item:disabled { opacity: .75; cursor: wait; }
+.dvm-link-item .dvm-link-label { display: flex; align-items: center; gap: 8px; }
+.dvm-link-arrow { color: var(--text-muted); font-size: 13px; }
+.dvm-link-item:hover:not(:disabled) .dvm-link-arrow { color: var(--primary); }
+
+/* ---- 组件内按钮（自包含） ---- */
+.dvm-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 8px 16px; border-radius: var(--radius-sm);
+    font-size: 13px; font-weight: 500; cursor: pointer;
+    border: 1px solid transparent; transition: all .15s;
+    font-family: var(--font); white-space: nowrap;
+}
+.dvm-btn-primary { background: var(--primary); color: #fff; }
+.dvm-btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+.dvm-btn:disabled { opacity: .75; cursor: wait; }
+
+/* ---- 迷你加载指示器 ---- */
+.dvm-spinner-mini {
+    display: inline-block; width: 12px; height: 12px;
+    border: 2px solid var(--border); border-top-color: var(--primary);
+    border-radius: 50%; animation: dvmSpin .7s linear infinite;
+    vertical-align: -2px;
+}
+@keyframes dvmSpin { to { transform: rotate(360deg); } }
+
+/* ---- 响应式：窄屏导航变横向、主题卡片纵向排列 ---- */
+@media (max-width: 560px) {
+    .dvm-settings-modal { width: 94vw; height: auto; min-height: 400px; }
+    .dvm-settings-body { flex-direction: column; }
+    .dvm-settings-nav { width: 100%; flex-direction: row; border-right: none; border-bottom: 1px solid var(--border-light); }
+    .dvm-settings-nav-item { flex: 1; justify-content: center; }
+    .dvm-theme-options { flex-direction: column; }
+    .dvm-about-row { flex-direction: column; align-items: flex-start; }
+    .dvm-update-status { max-width: none; }
+}
