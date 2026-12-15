@@ -2153,6 +2153,658 @@ def classify_docs_empty_reason(collection, filter_cond, doc_count):
     return 'collection_empty'
 
 
+# ============================================================
+#  采样画像与集合健康（基于当前采样，不重新采样）
+# ============================================================
+# 阈值与上限集中在这里：路由、纯函数与前端展示共用同一套常量，
+# 避免"某个字段空值率 20% 算超、另一处 30% 算超"这类散落判断。
+PROFILE_TOP_VALUES = 5                 # 每个字段展示的 Top N 取值
+PROFILE_MIN_SAMPLE = 2                 # 少于该样本量不给统计结论（前端显示"不可用"）
+PROFILE_NULL_RATE_THRESHOLD = 0.30     # 关键字段空值率告警阈值（严格大于才命中）
+PROFILE_CRITICAL_FIELDS = ('id', 'name', 'title', 'content', 'text', 'url')
+PROFILE_CRITICAL_FIELDS_LIMIT = 20     # 请求覆盖关键字段时的数量上限
+PROFILE_RULE_SAMPLE_IDS = 5            # 每条健康规则回传的样例 ID 上限
+PROFILE_NORM_BINS = 10                 # 范数直方图分桶数
+PROFILE_NORM_OUTLIER_FACTOR = 10.0     # 范数 > 中位数×该值 或 < 中位数÷该值 记为异常
+NEAR_DUP_COSINE_THRESHOLD = 0.99       # 归一化后余弦 ≥ 该值视为近重复
+NEAR_DUP_FULL_LIMIT = 500              # 两两比较的样本上限，超出降级为等距抽样比对
+NEAR_DUP_MAX_PAIRS = 20                # 返回的最近对数量上限
+
+
+def _finite_float(value):
+    """把值收敛成有限 float；非数值 / NaN / Inf 返回 None。"""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _round_float(value, digits=6):
+    return round(float(value), digits) if value is not None else None
+
+
+def _profile_value_type(value):
+    """字段取值的画像类型（bool 必须先于 number 判断）。"""
+    if value is None:
+        return 'null'
+    if isinstance(value, bool):
+        return 'boolean'
+    if isinstance(value, (int, float)):
+        return 'number'
+    if isinstance(value, str):
+        return 'string'
+    if isinstance(value, (list, tuple)):
+        return 'list'
+    if isinstance(value, dict):
+        return 'object'
+    return 'other'
+
+
+def _canonical_value_key(value):
+    """同值不同写法（1 / 1.0 / True）不合并，保证 Top 取值可复现。"""
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        return repr(value)
+
+
+def _json_safe_value(value):
+    """把字段取值转成可 JSON 序列化的展示值（NaN/Inf 退化为字符串）。"""
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    try:
+        json.dumps(value, ensure_ascii=False, allow_nan=False, default=str)
+    except (TypeError, ValueError):
+        return str(value)
+    return value
+
+
+class _ProfileContext:
+    """
+    一次画像请求内的中间结果缓存。
+
+    字段桶、向量长度与范数都只在这里遍历一遍：字段统计、范数分布、
+    近重复与健康规则都复用同一份结果，避免"每个字段/每条规则重新扫一遍 docs"。
+    """
+
+    def __init__(self, docs, declared_dimension, critical_fields=None):
+        self.docs = docs if isinstance(docs, list) else []
+        self.declared_dimension = declared_dimension
+        self.sample_size = len(self.docs)
+        self.critical_fields = tuple(critical_fields or PROFILE_CRITICAL_FIELDS)
+        self.ids = []
+        self.dimension_counts = {}     # 向量长度 -> 文档数
+        self.missing_vector_count = 0
+        self.vector_rows = []          # {'id','values','length','norm','finite'}
+        self.field_buckets = {}        # 字段名 -> 计数桶
+        self._field_seen = set()
+        self._collect()
+
+    def _collect(self):
+        for index, doc in enumerate(self.docs):
+            doc = doc if isinstance(doc, dict) else {}
+            doc_id = doc.get('id')
+            doc_id = str(doc_id) if doc_id is not None else f'#{index}'
+            self.ids.append(doc_id)
+            self._collect_fields(index, doc.get('fields'))
+            self._collect_vector(doc_id, doc.get('vector'))
+
+    def _collect_fields(self, index, fields):
+        fields = fields if isinstance(fields, dict) else {}
+        present = set()
+        for name, value in fields.items():
+            key = str(name)
+            present.add(key)
+            bucket = self.field_buckets.get(key)
+            if bucket is None:
+                # 首次出现在第 index 条：之前的文档都缺这个字段，先记为空值
+                bucket = {
+                    'nulls': index, 'non_null': 0, 'types': {},
+                    'values': {}, 'numbers': [], 'non_finite': 0,
+                }
+                self.field_buckets[key] = bucket
+            if value is None:
+                bucket['nulls'] += 1
+                continue
+            bucket['non_null'] += 1
+            value_type = _profile_value_type(value)
+            bucket['types'][value_type] = bucket['types'].get(value_type, 0) + 1
+            value_key = _canonical_value_key(value)
+            entry = bucket['values'].get(value_key)
+            if entry is None:
+                bucket['values'][value_key] = {
+                    'value': _json_safe_value(value), 'count': 1,
+                }
+            else:
+                entry['count'] += 1
+            if value_type == 'number':
+                number = _finite_float(value)
+                if number is None:
+                    bucket['non_finite'] += 1
+                else:
+                    bucket['numbers'].append(number)
+        # 之前见过、本条缺失的字段：空值计数 +1
+        for key in self._field_seen - present:
+            self.field_buckets[key]['nulls'] += 1
+        self._field_seen |= present
+
+    def _collect_vector(self, doc_id, vector):
+        if not isinstance(vector, (list, tuple)) or not vector:
+            self.missing_vector_count += 1
+            return
+        length = len(vector)
+        self.dimension_counts[length] = self.dimension_counts.get(length, 0) + 1
+
+        finite = True
+        values = []
+        for entry in vector:
+            number = _finite_float(entry)
+            if number is None:
+                finite = False
+                break
+            values.append(number)
+        row = {'id': doc_id, 'values': None, 'length': length, 'norm': None, 'finite': finite}
+        if finite:
+            norm = math.sqrt(math.fsum(value * value for value in values))
+            row['values'] = values
+            row['norm'] = norm
+        self.vector_rows.append(row)
+
+
+def _profile_dimension(context):
+    observed = sorted(context.dimension_counts)
+    declared = context.declared_dimension
+    consistent = None
+    if declared is not None and observed:
+        consistent = observed == [declared]
+    return {
+        'declared': declared,
+        'observed': observed,
+        'consistent': consistent,
+        'sample_size': context.sample_size,
+        'vector_count': sum(context.dimension_counts.values()),
+        'missing_vector_count': context.missing_vector_count,
+    }
+
+
+def _profile_fields(context):
+    """把字段桶收敛成前端可直接渲染的列表（按字段名排序）。"""
+    profile = []
+    for name in sorted(context.field_buckets):
+        bucket = context.field_buckets[name]
+        non_null = bucket['non_null']
+        top_values = []
+        for _, entry in sorted(
+            bucket['values'].items(), key=lambda item: (-item[1]['count'], item[0])
+        )[:PROFILE_TOP_VALUES]:
+            top_values.append({
+                'value': entry['value'],
+                'count': entry['count'],
+                'ratio': _round_float(entry['count'] / non_null) if non_null else None,
+            })
+
+        type_distribution = [
+            {
+                'type': value_type,
+                'count': count,
+                'ratio': _round_float(count / non_null) if non_null else None,
+            }
+            for value_type, count in sorted(
+                bucket['types'].items(), key=lambda item: (-item[1], item[0])
+            )
+        ]
+
+        numeric = None
+        if bucket['numbers']:
+            values = np.asarray(bucket['numbers'], dtype=float)
+            p25, p50, p75, p90 = (float(v) for v in np.percentile(values, [25, 50, 75, 90]))
+            numeric = {
+                'sample_size': int(values.size),
+                'min': float(values.min()),
+                'max': float(values.max()),
+                'median': p50,
+                'p25': p25,
+                'p75': p75,
+                'p90': p90,
+                'non_finite_count': bucket['non_finite'],
+            }
+
+        profile.append({
+            'field': name,
+            'sample_size': context.sample_size,
+            'non_null_count': non_null,
+            'null_count': bucket['nulls'],
+            'null_rate': _round_float(bucket['nulls'] / context.sample_size)
+            if context.sample_size else None,
+            'distinct_count': len(bucket['values']),
+            'type_distribution': type_distribution,
+            'top_values': top_values,
+            'numeric': numeric,
+        })
+    return profile
+
+
+def _norm_histogram(norms):
+    """等宽分桶；全部相同范数时退化为单桶。"""
+    minimum = float(norms.min())
+    maximum = float(norms.max())
+    if maximum <= minimum:
+        return [{'lower': minimum, 'upper': maximum, 'count': int(norms.size)}]
+    edges = np.linspace(minimum, maximum, PROFILE_NORM_BINS + 1)
+    counts, _ = np.histogram(norms, bins=edges)
+    return [
+        {'lower': float(edges[i]), 'upper': float(edges[i + 1]), 'count': int(counts[i])}
+        for i in range(PROFILE_NORM_BINS)
+    ]
+
+
+def _profile_norms(context):
+    norms = [row['norm'] for row in context.vector_rows if row['norm'] is not None]
+    summary = {
+        'available': bool(norms),
+        'sample_size': context.sample_size,
+        'count': len(norms),
+        'min': None,
+        'median': None,
+        'max': None,
+        'bins': [],
+        'zero_count': sum(1 for row in context.vector_rows if row['finite'] and row['norm'] == 0),
+        'non_finite_count': sum(1 for row in context.vector_rows if not row['finite']),
+        'outlier_high_count': 0,
+        'outlier_low_count': 0,
+        'threshold_high': None,
+        'threshold_low': None,
+        'outlier_factor': PROFILE_NORM_OUTLIER_FACTOR,
+    }
+    if not norms:
+        return summary
+    values = np.asarray(norms, dtype=float)
+    median = float(np.median(values))
+    high = median * PROFILE_NORM_OUTLIER_FACTOR
+    low = median / PROFILE_NORM_OUTLIER_FACTOR if median else 0.0
+    summary.update({
+        'min': float(values.min()),
+        'median': median,
+        'max': float(values.max()),
+        'threshold_high': high,
+        'threshold_low': low,
+        'outlier_high_count': int(np.sum(values > high)),
+        'outlier_low_count': int(np.sum((values < low) & (values > 0))),
+        'bins': _norm_histogram(values),
+    })
+    return summary
+
+
+def _profile_near_duplicates(context):
+    """归一化后的余弦近似；超过上限时等距抽样降级，并在返回里说明。"""
+    result = {
+        'available': False,
+        'sample_size': context.sample_size,
+        'compared_count': 0,
+        'threshold': NEAR_DUP_COSINE_THRESHOLD,
+        'limit': NEAR_DUP_FULL_LIMIT,
+        'degraded': False,
+        'degraded_reason': None,
+        'pairs': [],
+        'hit_count': 0,
+        'sample_ids': [],
+        'note': '',
+    }
+    declared = context.declared_dimension
+    candidates = [
+        row for row in context.vector_rows
+        if row['finite'] and row['norm'] and row['norm'] > 0
+        and (declared is None or row['length'] == declared)
+    ]
+    if len(candidates) < 2:
+        result['note'] = '可用于余弦比对的向量不足 2 条'
+        return result
+
+    if len(candidates) > NEAR_DUP_FULL_LIMIT:
+        step = len(candidates) / NEAR_DUP_FULL_LIMIT
+        candidates = [candidates[int(i * step)] for i in range(NEAR_DUP_FULL_LIMIT)]
+        result['degraded'] = True
+        result['degraded_reason'] = (
+            f'可比对向量超过 {NEAR_DUP_FULL_LIMIT} 条，已降级为等距抽样比对'
+            f'（每 {step:.2f} 条取 1 条）'
+        )
+    result['note'] = result['degraded_reason'] or '对全部可比对向量做两两余弦比较'
+
+    matrix = np.asarray([row['values'] for row in candidates], dtype=float)
+    norms = np.asarray([row['norm'] for row in candidates], dtype=float)
+    normalized = matrix / norms[:, None]
+    similarities = normalized @ normalized.T
+    np.fill_diagonal(similarities, -1.0)
+    upper = np.triu(similarities, k=1)
+    rows, cols = np.where(upper >= NEAR_DUP_COSINE_THRESHOLD)
+
+    scored = sorted(
+        ((float(upper[i, j]), int(i), int(j)) for i, j in zip(rows, cols)),
+        key=lambda item: (-item[0], item[1], item[2]),
+    )
+    hit_ids, hit_seen, pairs = [], set(), []
+    for similarity, i, j in scored:
+        for index in (i, j):
+            doc_id = candidates[index]['id']
+            if doc_id not in hit_seen:
+                hit_seen.add(doc_id)
+                hit_ids.append(doc_id)
+        if len(pairs) < NEAR_DUP_MAX_PAIRS:
+            pairs.append({
+                'a': candidates[i]['id'],
+                'b': candidates[j]['id'],
+                'similarity': _round_float(similarity),
+            })
+
+    result.update({
+        'available': True,
+        'compared_count': len(candidates),
+        'pairs': pairs,
+        'hit_count': len(hit_ids),
+        'sample_ids': hit_ids[:PROFILE_RULE_SAMPLE_IDS],
+    })
+    return result
+
+
+def _profile_rule(rule_id, title, severity, threshold, sample_size,
+                  available=True, hit_count=None, sample_ids=None,
+                  details=None, note=''):
+    return {
+        'id': rule_id,
+        'title': title,
+        'severity': severity,
+        'threshold': threshold,
+        'sample_size': sample_size,
+        'available': bool(available),
+        'hit_count': hit_count,
+        'sample_ids': (sample_ids or [])[:PROFILE_RULE_SAMPLE_IDS],
+        'details': details or {},
+        'note': note,
+    }
+
+
+def _profile_health(context, fields, norms, near_duplicates):
+    rules = []
+    declared = context.declared_dimension
+    dimension = _profile_dimension(context)
+
+    # 规则 1：向量维度与集合声明不符
+    if declared is None:
+        rules.append(_profile_rule(
+            'dimension_mismatch', '向量维度与集合声明不符', 'error',
+            None, context.sample_size, available=False,
+            note='集合未声明维度，无法比对',
+        ))
+    else:
+        mismatched = [
+            row['id'] for row in context.vector_rows if row['length'] != declared
+        ]
+        rules.append(_profile_rule(
+            'dimension_mismatch', '向量维度与集合声明不符', 'error',
+            declared, context.sample_size, available=True,
+            hit_count=len(mismatched), sample_ids=mismatched,
+            details={
+                'declared': declared,
+                'observed': dimension['observed'],
+                'missing_vector_count': context.missing_vector_count,
+            },
+        ))
+
+    # 规则 2：关键字段空值率超阈值
+    critical = [item for item in fields if item['field'] in context.critical_fields]
+    fallback = not critical
+    candidates = fields if fallback else critical
+    violating = [
+        item for item in candidates
+        if (item['null_rate'] or 0) > PROFILE_NULL_RATE_THRESHOLD
+    ]
+    if not candidates:
+        rules.append(_profile_rule(
+            'critical_null_rate', '关键字段空值率超阈值', 'warning',
+            PROFILE_NULL_RATE_THRESHOLD, context.sample_size, available=False,
+            note='样本中没有可评估的字段',
+        ))
+    else:
+        violating_names = {item['field'] for item in violating}
+        hit_ids = []
+        for doc, doc_id in zip(context.docs, context.ids):
+            doc_fields = doc.get('fields') if isinstance(doc, dict) else None
+            doc_fields = doc_fields if isinstance(doc_fields, dict) else {}
+            if any(doc_fields.get(name) is None for name in violating_names):
+                hit_ids.append(doc_id)
+        rules.append(_profile_rule(
+            'critical_null_rate', '关键字段空值率超阈值', 'warning',
+            PROFILE_NULL_RATE_THRESHOLD, context.sample_size, available=True,
+            hit_count=len(hit_ids), sample_ids=hit_ids,
+            details={
+                'critical_fields': list(context.critical_fields),
+                'evaluated_fields': [item['field'] for item in candidates],
+                'fallback_all_fields': fallback,
+                'violating_fields': [
+                    {
+                        'field': item['field'],
+                        'null_count': item['null_count'],
+                        'null_rate': item['null_rate'],
+                    }
+                    for item in sorted(violating, key=lambda item: -item['null_rate'])
+                ],
+            },
+            note=('未发现内置关键字段，按全部字段评估' if fallback else ''),
+        ))
+
+    # 规则 3：近重复向量
+    rules.append(_profile_rule(
+        'near_duplicate_vectors', '近重复向量', 'warning',
+        NEAR_DUP_COSINE_THRESHOLD, context.sample_size,
+        available=near_duplicates['available'],
+        hit_count=near_duplicates['hit_count'] if near_duplicates['available'] else None,
+        sample_ids=near_duplicates['sample_ids'],
+        details={
+            'pairs': near_duplicates['pairs'],
+            'compared_count': near_duplicates['compared_count'],
+            'degraded': near_duplicates['degraded'],
+            'degraded_reason': near_duplicates['degraded_reason'],
+        },
+        note=near_duplicates['note'],
+    ))
+
+    # 规则 4：零向量 / 非有限值
+    invalid_ids = [
+        row['id'] for row in context.vector_rows
+        if not row['finite'] or row['norm'] == 0
+    ]
+    rules.append(_profile_rule(
+        'invalid_vectors', '零向量或非有限值（NaN/Inf）', 'error',
+        None, context.sample_size, available=True,
+        hit_count=len(invalid_ids), sample_ids=invalid_ids,
+        details={
+            'zero_count': norms['zero_count'],
+            'non_finite_count': norms['non_finite_count'],
+            'missing_vector_count': context.missing_vector_count,
+        },
+    ))
+
+    available_rules = [rule for rule in rules if rule['available']]
+    ok = None
+    if available_rules:
+        ok = all((rule['hit_count'] or 0) == 0 for rule in available_rules)
+    return {
+        'available': bool(available_rules),
+        'ok': ok,
+        'partial': any(not rule['available'] for rule in rules),
+        'rules': rules,
+    }
+
+
+def build_collection_profile(docs, declared_dimension, critical_fields=None):
+    """
+    纯函数：基于传入的同一批采样文档构建画像，不做任何重新采样。
+
+    返回结构（sample_size / estimated 贯穿各段，便于前端统一标注"估计值"）：
+        available / unavailable_reason / sample_size / estimated
+        dimension_check / fields / vector{norm, near_duplicate} / health
+    """
+    context = _ProfileContext(docs, declared_dimension, critical_fields)
+    profile = {
+        'available': context.sample_size >= PROFILE_MIN_SAMPLE,
+        'unavailable_reason': None,
+        'sample_size': context.sample_size,
+        'estimated': True,
+        'min_sample_size': PROFILE_MIN_SAMPLE,
+        'dimension_check': _profile_dimension(context),
+        'fields': [],
+        'vector': {
+            'norm': _profile_norms(context),
+            'near_duplicate': _profile_near_duplicates(context),
+        },
+        'health': None,
+    }
+
+    if not profile['available']:
+        profile['unavailable_reason'] = (
+            'no_sample' if context.sample_size == 0 else 'insufficient_sample'
+        )
+        # 样本不足时不给统计结论：数值一律留空并标记不可用，避免前端把 0 当成"健康"
+        profile['vector'] = {
+            'norm': {
+                'available': False,
+                'sample_size': context.sample_size,
+                'count': None,
+                'min': None,
+                'median': None,
+                'max': None,
+                'bins': [],
+                'zero_count': None,
+                'non_finite_count': None,
+                'outlier_high_count': None,
+                'outlier_low_count': None,
+                'threshold_high': None,
+                'threshold_low': None,
+                'outlier_factor': PROFILE_NORM_OUTLIER_FACTOR,
+            },
+            'near_duplicate': {
+                'available': False,
+                'sample_size': context.sample_size,
+                'compared_count': None,
+                'threshold': NEAR_DUP_COSINE_THRESHOLD,
+                'limit': NEAR_DUP_FULL_LIMIT,
+                'degraded': False,
+                'degraded_reason': None,
+                'pairs': [],
+                'hit_count': None,
+                'sample_ids': [],
+                'note': '样本不足，无法比对',
+            },
+        }
+        profile['health'] = {
+            'available': False,
+            'ok': None,
+            'partial': True,
+            'rules': [
+                _profile_rule(rule_id, title, severity, threshold, context.sample_size,
+                              available=False, note='样本不足，无法评估')
+                for rule_id, title, severity, threshold in (
+                    ('dimension_mismatch', '向量维度与集合声明不符', 'error',
+                     context.declared_dimension),
+                    ('critical_null_rate', '关键字段空值率超阈值', 'warning',
+                     PROFILE_NULL_RATE_THRESHOLD),
+                    ('near_duplicate_vectors', '近重复向量', 'warning',
+                     NEAR_DUP_COSINE_THRESHOLD),
+                    ('invalid_vectors', '零向量或非有限值（NaN/Inf）', 'error', None),
+                )
+            ],
+        }
+        return profile
+
+    fields = _profile_fields(context)
+    norms = profile['vector']['norm']
+    near_duplicates = profile['vector']['near_duplicate']
+    profile['fields'] = fields
+    profile['health'] = _profile_health(context, fields, norms, near_duplicates)
+    return profile
+
+
+@app.route('/api/collections/<name>/profile')
+def collection_profile(name):
+    """
+    字段画像 + 向量维度/范数 + 健康检查，全部基于当前采样。
+
+    采样上下文与 /docs 完全一致（同一个 collection + topk + filter + seed →
+    同一批文档），因此画像与文档页看到的是同一批数据，而不是新开一次随机采样。
+    """
+    if not NUMPY_AVAILABLE:
+        return jsonify({'error': 'numpy 未安装，无法计算画像'}), 500
+
+    client, err = require_client()
+    if err:
+        return err
+
+    topk = clamp_sample_topk(request.args.get('topk', 100, type=int), default=100, minimum=1)
+    filter_cond = (request.args.get('filter') or '').strip()
+    if filter_cond:
+        filter_err = validate_filter_expression(filter_cond)
+        if filter_err:
+            return jsonify({'error': filter_err}), 400
+
+    seed, seed_err = parse_sample_seed(request.args.get('seed'))
+    if seed_err:
+        return jsonify({'error': seed_err}), 400
+
+    critical_fields = None
+    raw_critical = request.args.get('critical_fields')
+    if raw_critical is not None:
+        critical_fields = [
+            item.strip() for item in raw_critical.split(',') if item.strip()
+        ][:PROFILE_CRITICAL_FIELDS_LIMIT]
+        if not critical_fields:
+            return jsonify({'error': 'critical_fields 不能为空'}), 400
+
+    try:
+        info_resp = client.describe(name)
+        ok, info = format_response(info_resp)
+        if not ok:
+            return jsonify({'error': info}), 400
+
+        dimension = extract_dimension(info)
+        collection = client.get(name)
+        random_vector = build_sample_vector(dimension, seed)
+        query_kwargs = {'topk': topk, 'include_vector': True}
+        if filter_cond:
+            query_kwargs['filter'] = filter_cond
+        resp = collection.query(vector=random_vector, **query_kwargs)
+        ok, results = format_response(resp)
+        if not ok:
+            return jsonify({'error': results}), 400
+
+        docs = results if isinstance(results, list) else []
+        profile = build_collection_profile(
+            docs, dimension, critical_fields=critical_fields
+        )
+
+        payload = build_sample_meta(
+            name, topk, filter_cond,
+            sampled=True, method='random_vector_topk', seed=seed
+        )
+        payload.update(profile)
+        payload.update({
+            'collection': name,
+            'dimension': dimension,
+            'count': len(docs),
+            'empty_reason': classify_docs_empty_reason(collection, filter_cond, len(docs)),
+        })
+        return safe_jsonify(payload)
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+
 @app.route('/api/collections/<name>/docs')
 def fetch_docs(name):
     """
@@ -3567,14 +4219,23 @@ def restore_backup(filename):
 
     data = request.get_json(force=True, silent=True) or {}
     meta = _read_backup_meta(path)
-    collection_name = (
-        data.get('collection')
-        or meta.get('collection')
-        or ''
-    )
-    if not isinstance(collection_name, str) or not collection_name.strip():
+
+    # 安全项：备份只能恢复到它自己所属的集合，避免把 A 集合的文档写进 B 集合
+    meta_collection = meta.get('collection')
+    meta_collection = meta_collection.strip() if isinstance(meta_collection, str) else ''
+    requested = data.get('collection')
+    requested = requested.strip() if isinstance(requested, str) else ''
+    if requested and meta_collection and requested != meta_collection:
+        return jsonify({
+            'error': (
+                f'目标集合与备份元信息不一致：备份属于 {meta_collection}，'
+                f'请求恢复到 {requested}'
+            ),
+        }), 400
+
+    collection_name = requested or meta_collection
+    if not collection_name:
         return jsonify({'error': '无法确定要恢复到的集合'}), 400
-    collection_name = collection_name.strip()
 
     try:
         describe_resp = client.describe(collection_name)

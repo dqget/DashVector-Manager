@@ -476,6 +476,80 @@
             font-size: 11px; padding: 6px 8px;
         }
 
+        /* ---- 概览页：采样画像 / 健康检查 ---- */
+        .profile-unavailable {
+            padding: 16px; text-align: center;
+            font-size: 13px; color: var(--text-muted);
+            border: 1px dashed var(--border); border-radius: var(--radius);
+        }
+        .profile-subtitle {
+            font-size: 13px; font-weight: 600;
+            color: var(--text-secondary); margin: 8px 0;
+        }
+        .bar-list { display: flex; flex-direction: column; gap: 4px; min-width: 140px; }
+        .bar-row {
+            display: flex; align-items: center; gap: 8px;
+            font-size: 12px; color: var(--text-secondary);
+        }
+        .bar-label {
+            flex: 0 0 96px; overflow: hidden; text-overflow: ellipsis;
+            white-space: nowrap; font-family: var(--mono); font-size: 11px;
+        }
+        .bar-track {
+            flex: 1 1 60px; height: 8px; min-width: 60px;
+            background: var(--border-light); border-radius: 999px; overflow: hidden;
+        }
+        .bar-fill {
+            display: block; height: 100%; width: 0;
+            background: var(--primary); border-radius: 999px;
+        }
+        .bar-value { flex: 0 0 auto; font-size: 11px; color: var(--text-muted); }
+        .mono-sm {
+            font-family: var(--mono); font-size: 11px;
+            color: var(--text-secondary); line-height: 1.7;
+        }
+        .health-rule {
+            border: 1px solid var(--border); border-left: 3px solid var(--border);
+            border-radius: var(--radius-sm); padding: 10px 12px;
+            margin-bottom: 8px; background: var(--card-bg);
+        }
+        .health-rule:last-child { margin-bottom: 0; }
+        .health-rule.ok { border-left-color: var(--success); }
+        .health-rule.warning { border-left-color: var(--warning); }
+        .health-rule.error { border-left-color: var(--error); }
+        .health-rule.muted { border-left-color: var(--border); opacity: 0.8; }
+        .health-rule-head {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+            font-size: 13px;
+        }
+        .health-ids {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 2px;
+            margin-top: 6px; font-size: 12px; color: var(--text-muted);
+        }
+        .profile-id {
+            padding: 1px 6px; font-family: var(--mono); font-size: 11px;
+            color: var(--primary);
+        }
+        .near-pair-list {
+            margin: 6px 0 0; padding-left: 18px;
+            font-size: 12px; color: var(--text-secondary);
+        }
+        .advanced-fold {
+            margin-top: 16px; border: 1px solid var(--border);
+            border-radius: var(--radius); background: var(--card-bg);
+        }
+        .advanced-fold > summary {
+            padding: 12px 16px; cursor: pointer;
+            font-size: 13px; color: var(--text-secondary);
+            list-style: revert;
+        }
+        .advanced-fold > summary:hover { color: var(--primary); }
+        .advanced-fold > .grid-2 { padding: 0 16px 16px; }
+        .data-table tr.row-highlight td {
+            background: var(--primary-light);
+            transition: background 0.4s ease;
+        }
+
         /* ---- 搜索历史 ---- */
         .history-list { display: flex; flex-direction: column; gap: 8px; }
         .history-item {
@@ -989,6 +1063,9 @@ const state = {
     selectedCollection: null,
     collectionInfo: null,
     collectionStats: null,
+    profile: null,            // 采样画像（/profile 返回，含健康检查）
+    profileSampleMeta: null,  // 画像的采样上下文（文档页复用同一 seed）
+    pendingDocFocus: null,    // 从画像跳转到文档页后要高亮的文档 ID
     currentTab: 'overview',
     documents: [],
     documentDimension: 128,
@@ -1934,24 +2011,33 @@ async function selectCollection(name) {
         resetImportState();
         state.docSelection = new Set();
         state.backups = [];
+        // 画像与采样上下文都属于具体集合
+        state.profile = null;
+        state.profileSampleMeta = null;
+        state.pendingDocFocus = null;
     }
     state.selectedCollection = name;
     renderCollectionItems();
     showLoading('加载集合信息...');
 
     try {
-        // 并行获取集合详情和统计
-        const [infoData, statsData] = await Promise.all([
+        // 并行获取集合详情、统计与采样画像（画像失败不阻塞概览）
+        const [infoData, statsData, profileData] = await Promise.all([
             apiCall('GET', `/api/collections/${encodeURIComponent(name)}`),
-            apiCall('GET', `/api/collections/${encodeURIComponent(name)}/stats`)
+            apiCall('GET', `/api/collections/${encodeURIComponent(name)}/stats`),
+            apiCall('GET', `/api/collections/${encodeURIComponent(name)}/profile?topk=100`).catch(() => null)
         ]);
         state.collectionInfo = infoData.info;
         state.collectionStats = statsData.stats;
+        state.profile = profileData;
+        state.profileSampleMeta = profileData;
         renderTab();
     } catch (e) {
         showToast('加载集合信息失败: ' + e.message, 'error');
         state.collectionInfo = null;
         state.collectionStats = null;
+        state.profile = null;
+        state.profileSampleMeta = null;
         renderTab();
     } finally {
         hideLoading();
@@ -1997,6 +2083,7 @@ function renderOverview() {
     const info = state.collectionInfo || {};
     const stats = state.collectionStats || {};
     const name = state.selectedCollection;
+    const profile = state.profile || null;
 
     // 从 info 和 stats 中安全提取字段
     const dimension = info.dimension || info.dims || stats.dimension || '-';
@@ -2020,50 +2107,399 @@ function renderOverview() {
     };
 
     document.getElementById('tab-content').innerHTML = `
+        ${profileSamplingBanner(profile)}
+
         <div class="stat-grid">
             <div class="stat-card">
                 <div class="stat-label">集合名称</div>
                 <div class="stat-value" style="font-size:16px;word-break:break-all">${escapeHtml(name)}</div>
+                <div class="stat-sub">集合元信息（精确值）</div>
             </div>
             <div class="stat-card">
                 <div class="stat-label">向量维度</div>
                 <div class="stat-value">${escapeHtml(String(dimension))}</div>
+                <div class="stat-sub">集合元信息（精确值）</div>
             </div>
             <div class="stat-card">
                 <div class="stat-label">距离度量</div>
                 <div class="stat-value" style="font-size:20px">${metricTag(metric)}</div>
+                <div class="stat-sub">集合元信息（精确值）</div>
             </div>
             <div class="stat-card">
                 <div class="stat-label">文档数量</div>
                 <div class="stat-value">${escapeHtml(String(docCount))}</div>
+                <div class="stat-sub">集合统计（精确值）</div>
             </div>
             <div class="stat-card">
                 <div class="stat-label">状态</div>
                 <div class="stat-value" style="font-size:20px">${statusTag(status)}</div>
+                <div class="stat-sub">集合元信息（精确值）</div>
             </div>
             <div class="stat-card">
                 <div class="stat-label">数据类型</div>
                 <div class="stat-value" style="font-size:20px">
                     <span class="tag tag-blue">${escapeHtml(String(dtype))}</span>
                 </div>
+                <div class="stat-sub">集合元信息（精确值）</div>
             </div>
         </div>
 
-        <div class="grid-2">
-            <div class="card">
-                <div class="card-header"><span class="card-title">集合详情</span></div>
-                <div class="card-body">
-                    <div id="info-json" class="json-view">${renderJsonViewer(info)}</div>
+        ${profileSummaryCards(profile)}
+        ${fieldProfileCard(profile)}
+        ${vectorProfileCard(profile)}
+        ${healthCheckCard(profile)}
+
+        <details class="advanced-fold">
+            <summary>高级：原始集合详情 / 统计 JSON</summary>
+            <div class="grid-2" style="margin-top:12px">
+                <div class="card">
+                    <div class="card-header"><span class="card-title">集合详情</span></div>
+                    <div class="card-body">
+                        <div id="info-json" class="json-view">${renderJsonViewer(info)}</div>
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-header"><span class="card-title">统计信息</span></div>
+                    <div class="card-body">
+                        <div id="stats-json" class="json-view">${renderJsonViewer(stats)}</div>
+                    </div>
                 </div>
             </div>
-            <div class="card">
-                <div class="card-header"><span class="card-title">统计信息</span></div>
-                <div class="card-body">
-                    <div id="stats-json" class="json-view">${renderJsonViewer(stats)}</div>
-                </div>
-            </div>
-        </div>
+        </details>
     `;
+}
+
+// ----------------------------------------------------------------
+//  概览页：采样画像（所有统计数字都标注 sample_size 与"估计值"）
+// ----------------------------------------------------------------
+function fmtNum(value, digits = 3) {
+    if (value === null || value === undefined) return '不可用';
+    const number = Number(value);
+    if (!Number.isFinite(number)) return '不可用';
+    return number.toFixed(digits).replace(/\.?0+$/, '') || '0';
+}
+
+function healthRule(profile, ruleId) {
+    const rules = ((profile && profile.health) || {}).rules || [];
+    return rules.find(rule => rule.id === ruleId) || null;
+}
+
+function profileUnavailableText(profile) {
+    if (!profile) return '未能获取本次采样数据，画像不可用。';
+    if (profile.unavailable_reason === 'no_sample') {
+        return '本次采样没有取到任何文档（集合为空或随机采样未命中），画像不可用。';
+    }
+    return `样本量 ${profile.sample_size} 条，少于统计所需的 ${profile.min_sample_size} 条，画像不可用。`;
+}
+
+function profileSamplingBanner(profile) {
+    if (!profile) {
+        return `<div class="sample-notice">
+            <span style="flex:none">⚠</span>
+            <div><strong>采样画像不可用。</strong>
+            <div style="margin-top:4px">未能获取本次采样数据，概览中的画像数字均显示为不可用。</div></div>
+        </div>`;
+    }
+    const parts = [`TopK ${profile.topk}`, '方式：随机采样（random_vector_topk）'];
+    if (profile.filter) parts.push(`过滤：${profile.filter}`);
+    if (profile.seed !== null && profile.seed !== undefined) parts.push(`seed ${profile.seed}`);
+    const unavailable = !profile.available;
+    return `<div class="sample-notice ${unavailable ? '' : 'info'}">
+        <span style="flex:none">${unavailable ? '⚠' : 'ℹ'}</span>
+        <div style="flex:1">
+            <strong>采样摘要（估计值 · 样本 n=${profile.sample_size}）。</strong>
+            <div style="margin-top:4px">${escapeHtml(parts.join(' · '))}</div>
+            <div style="margin-top:4px">${unavailable
+                ? escapeHtml(profileUnavailableText(profile))
+                : '画像与文档页共用同一 collection + topk + filter + seed，看到的是同一批文档；固定 seed 可重放。'}</div>
+        </div>
+        <button class="btn btn-secondary btn-sm" style="flex:none" onclick="refreshProfile()">重新采样</button>
+    </div>`;
+}
+
+function profileSummaryCards(profile) {
+    const available = !!(profile && profile.available);
+    const sampleSize = profile ? profile.sample_size : '-';
+    const sub = `<div class="stat-sub">估计值 · 样本 n=${sampleSize}</div>`;
+    const show = value => available ? value : '不可用';
+    const fields = (profile && profile.fields) || [];
+    const dimension = (profile && profile.dimension_check) || {};
+    const norm = ((profile && profile.vector) || {}).norm || {};
+    const nullRule = healthRule(profile, 'critical_null_rate');
+    const invalidRule = healthRule(profile, 'invalid_vectors');
+    const nearRule = healthRule(profile, 'near_duplicate_vectors');
+    const violating = ((nullRule && nullRule.details && nullRule.details.violating_fields) || []).length;
+    const consistency = dimension.consistent === true
+        ? '<span class="tag tag-green">一致</span>'
+        : dimension.consistent === false
+            ? '<span class="tag tag-orange">不一致</span>'
+            : '不可用';
+    const invalidValue = invalidRule && invalidRule.available ? invalidRule.hit_count : '不可用';
+    const nearValue = nearRule && nearRule.available ? nearRule.hit_count : '不可用';
+    return `<div class="stat-grid">
+        <div class="stat-card">
+            <div class="stat-label">字段数</div>
+            <div class="stat-value">${show(fields.length)}</div>${sub}
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">维度一致性</div>
+            <div class="stat-value" style="font-size:18px">${show(consistency)}</div>${sub}
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">空值率超阈值字段</div>
+            <div class="stat-value">${show(violating)}</div>${sub}
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">零向量 / 非有限值</div>
+            <div class="stat-value">${show(invalidValue)}</div>${sub}
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">近重复文档</div>
+            <div class="stat-value">${show(nearValue)}</div>${sub}
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">范数中位数</div>
+            <div class="stat-value" style="font-size:20px">${show(norm.available ? fmtNum(norm.median) : '不可用')}</div>${sub}
+        </div>
+    </div>`;
+}
+
+function profileBar(label, ratio, text) {
+    const percent = Math.max(0, Math.min(1, Number(ratio) || 0)) * 100;
+    return `<div class="bar-row">
+        <span class="bar-label" title="${escapeAttr(label)}">${escapeHtml(label)}</span>
+        <span class="bar-track"><span class="bar-fill" style="width:${percent.toFixed(1)}%"></span></span>
+        <span class="bar-value">${escapeHtml(text)}</span>
+    </div>`;
+}
+
+function fieldTypeBars(item) {
+    if (!item.type_distribution.length) {
+        return '<span class="form-hint" style="margin:0">全为空值</span>';
+    }
+    return `<div class="bar-list">${item.type_distribution.map(entry =>
+        profileBar(entry.type, entry.ratio, `${entry.count}（${(entry.ratio * 100).toFixed(1)}%）`)
+    ).join('')}</div>`;
+}
+
+function fieldTopBars(item) {
+    if (!item.top_values.length) {
+        return '<span class="form-hint" style="margin:0">全为空值</span>';
+    }
+    return `<div class="bar-list">${item.top_values.map(entry => {
+        const raw = typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value);
+        return profileBar(truncate(raw, 24), entry.ratio, `${entry.count} · ${(entry.ratio * 100).toFixed(1)}%`);
+    }).join('')}</div>`;
+}
+
+function fieldNumericText(item) {
+    const numeric = item.numeric;
+    if (!numeric) return '<span class="form-hint" style="margin:0">非数值字段</span>';
+    return `<div class="mono-sm">min ${fmtNum(numeric.min)} · p25 ${fmtNum(numeric.p25)}
+        · 中位数 ${fmtNum(numeric.median)} · p75 ${fmtNum(numeric.p75)}
+        · p90 ${fmtNum(numeric.p90)} · max ${fmtNum(numeric.max)}</div>
+        <div class="form-hint" style="margin:0">数值样本 n=${numeric.sample_size}，非有限值 ${numeric.non_finite_count} 条</div>`;
+}
+
+function fieldProfileCard(profile) {
+    if (!profile) return '';
+    const header = `<div class="card-header"><span class="card-title">字段画像</span>
+        <span class="form-hint" style="margin:0">估计值 · 样本 n=${profile.sample_size}</span></div>`;
+    if (!profile.available) {
+        return `<div class="card">${header}<div class="card-body">
+            <div class="profile-unavailable">不可用：${escapeHtml(profileUnavailableText(profile))}</div>
+        </div></div>`;
+    }
+    const fields = profile.fields || [];
+    if (!fields.length) {
+        return `<div class="card">${header}<div class="card-body">
+            <div class="profile-unavailable">本次采样没有字段</div>
+        </div></div>`;
+    }
+    const threshold = (healthRule(profile, 'critical_null_rate') || {}).threshold;
+    const rows = fields.map(item => {
+        const rate = item.null_rate ?? 0;
+        const over = threshold !== null && threshold !== undefined && rate > threshold;
+        return `<tr>
+            <td><strong>${escapeHtml(item.field)}</strong>
+                <div class="form-hint" style="margin:0">非空 ${item.non_null_count}/${item.sample_size}</div></td>
+            <td>${fieldTypeBars(item)}</td>
+            <td><span class="tag ${over ? 'tag-orange' : 'tag-gray'}">${(rate * 100).toFixed(1)}%</span>
+                <div class="form-hint" style="margin:0">空值 ${item.null_count}</div></td>
+            <td>${fieldTopBars(item)}</td>
+            <td>${fieldNumericText(item)}</td>
+        </tr>`;
+    }).join('');
+    return `<div class="card">${header}
+        <div class="card-body">
+            <div class="form-hint" style="margin:0 0 8px">Top 取值按出现次数排序，占比相对非空值；空值 = 字段缺失或值为 null。</div>
+            <div class="table-wrap"><table class="data-table">
+                <thead><tr><th>字段</th><th>类型分布</th><th>空值率</th><th>Top 5 取值</th><th>数值分位</th></tr></thead>
+                <tbody>${rows}</tbody>
+            </table></div>
+        </div>
+    </div>`;
+}
+
+function profileIdButton(id) {
+    return `<button class="btn btn-ghost btn-sm profile-id" onclick="openDocFromProfile('${escapeAttr(id)}')">${escapeHtml(truncate(id, 24))}</button>`;
+}
+
+function vectorProfileCard(profile) {
+    if (!profile || !profile.available) return '';
+    const norm = ((profile.vector || {}).norm) || {};
+    const near = ((profile.vector || {}).near_duplicate) || {};
+    const bins = norm.bins || [];
+    const maxCount = Math.max(1, ...bins.map(bin => bin.count));
+    const histogram = bins.map(bin =>
+        profileBar(`[${fmtNum(bin.lower)}, ${fmtNum(bin.upper)})`, bin.count / maxCount, String(bin.count))
+    ).join('');
+    const pairs = (near.pairs || []).slice(0, 10).map(pair =>
+        `<li>${profileIdButton(pair.a)} ↔ ${profileIdButton(pair.b)}
+            <span class="form-hint" style="margin:0">余弦 ${Number(pair.similarity).toFixed(4)}</span></li>`
+    ).join('');
+    const nearSummary = near.available
+        ? `可比对 ${near.compared_count} 条，命中 ${near.hit_count} 条文档`
+        : `不可用：${near.note || '可用向量不足'}`;
+    return `<div class="card">
+        <div class="card-header"><span class="card-title">向量维度与范数</span>
+            <span class="form-hint" style="margin:0">估计值 · 样本 n=${profile.sample_size}</span></div>
+        <div class="card-body">
+            <div class="stat-grid" style="margin-bottom:12px">
+                <div class="stat-card">
+                    <div class="stat-label">范数最小值</div>
+                    <div class="stat-value" style="font-size:20px">${norm.available ? fmtNum(norm.min) : '不可用'}</div>
+                    <div class="stat-sub">估计值 · n=${norm.count ?? '不可用'}</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-label">范数中位数</div>
+                    <div class="stat-value" style="font-size:20px">${norm.available ? fmtNum(norm.median) : '不可用'}</div>
+                    <div class="stat-sub">估计值 · n=${norm.count ?? '不可用'}</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-label">范数最大值</div>
+                    <div class="stat-value" style="font-size:20px">${norm.available ? fmtNum(norm.max) : '不可用'}</div>
+                    <div class="stat-sub">估计值 · n=${norm.count ?? '不可用'}</div>
+                </div>
+            </div>
+            <div class="profile-subtitle">范数直方图（${bins.length} 个等宽桶）</div>
+            <div class="bar-list">${histogram || '<span class="form-hint" style="margin:0">不可用</span>'}</div>
+            <div class="form-hint">零向量 ${norm.zero_count ?? '不可用'} 条 · 非有限值 ${norm.non_finite_count ?? '不可用'} 条
+                · 异常偏大（&gt; 中位数×${norm.outlier_factor}）${norm.outlier_high_count ?? '不可用'} 条
+                · 异常偏小 ${norm.outlier_low_count ?? '不可用'} 条</div>
+            <div class="profile-subtitle" style="margin-top:16px">近重复向量（归一化后余弦 ≥ ${near.threshold}）</div>
+            ${near.degraded ? `<div class="form-hint">⚠ ${escapeHtml(near.degraded_reason || '已降级为抽样比对')}</div>` : ''}
+            <div class="form-hint">${escapeHtml(nearSummary)}</div>
+            ${pairs ? `<ul class="near-pair-list">${pairs}</ul>`
+                : `<div class="form-hint">${near.available ? '没有达到阈值的近重复对' : ''}</div>`}
+        </div>
+    </div>`;
+}
+
+function healthRuleDetail(rule) {
+    if (rule.id === 'critical_null_rate') {
+        const fields = (rule.details || {}).violating_fields || [];
+        if (!fields.length) return '';
+        return `<div class="form-hint">${fields.map(item =>
+            `${escapeHtml(item.field)} 空值率 ${(item.null_rate * 100).toFixed(1)}%（${item.null_count}/${rule.sample_size}）`
+        ).join(' · ')}</div>`;
+    }
+    if (rule.id === 'near_duplicate_vectors') {
+        const details = rule.details || {};
+        const note = details.degraded
+            ? `<div class="form-hint">⚠ ${escapeHtml(details.degraded_reason || '')}</div>` : '';
+        const pairs = (details.pairs || []).slice(0, 5).map(pair =>
+            `${escapeHtml(truncate(pair.a, 16))} ↔ ${escapeHtml(truncate(pair.b, 16))}（${Number(pair.similarity).toFixed(4)}）`
+        ).join(' · ');
+        return note + (pairs ? `<div class="form-hint">最近对：${pairs}</div>` : '');
+    }
+    if (rule.id === 'invalid_vectors') {
+        const details = rule.details || {};
+        return `<div class="form-hint">零向量 ${details.zero_count ?? '不可用'} 条 · 非有限值 ${details.non_finite_count ?? '不可用'} 条
+            · 缺失向量 ${details.missing_vector_count ?? 0} 条</div>`;
+    }
+    if (rule.id === 'dimension_mismatch') {
+        const details = rule.details || {};
+        return `<div class="form-hint">声明维度 ${details.declared ?? '-'} · 采样中出现的维度 ${JSON.stringify(details.observed || [])}</div>`;
+    }
+    return '';
+}
+
+function healthRuleHtml(profile, rule) {
+    if (!rule.available) {
+        return `<div class="health-rule muted">
+            <div class="health-rule-head">
+                <span class="tag tag-gray">不可用</span>
+                <strong>${escapeHtml(rule.title)}</strong>
+                <span class="form-hint" style="margin:0">${escapeHtml(rule.note || '样本不足')}</span>
+            </div>
+        </div>`;
+    }
+    const hit = rule.hit_count || 0;
+    const cls = hit === 0 ? 'ok' : (rule.severity === 'error' ? 'error' : 'warning');
+    const tag = hit === 0 ? 'tag-green' : 'tag-orange';
+    const ids = (rule.sample_ids || []).map(profileIdButton).join('');
+    const threshold = rule.threshold === null || rule.threshold === undefined
+        ? '' : `<span class="form-hint" style="margin:0">阈值 ${fmtNum(rule.threshold, 4)}</span>`;
+    return `<div class="health-rule ${cls}">
+        <div class="health-rule-head">
+            <span class="tag ${tag}">${hit === 0 ? '通过' : `命中 ${hit} 条`}</span>
+            <strong>${escapeHtml(rule.title)}</strong>
+            ${threshold}
+        </div>
+        ${ids ? `<div class="health-ids">样例：${ids}</div>` : ''}
+        ${healthRuleDetail(rule)}
+    </div>`;
+}
+
+function healthCheckCard(profile) {
+    if (!profile) return '';
+    const health = profile.health || { available: false, rules: [] };
+    const rules = health.rules || [];
+    let head = '<span class="tag tag-gray">不可用</span>';
+    if (health.available) {
+        const hitRules = rules.filter(rule => rule.available && (rule.hit_count || 0) > 0);
+        head = hitRules.length
+            ? `<span class="tag tag-orange">${hitRules.length} 条规则命中</span>`
+            : '<span class="tag tag-green">全部通过</span>';
+    }
+    return `<div class="card">
+        <div class="card-header">
+            <span class="card-title">健康检查清单</span>
+            <span style="display:flex;gap:8px;align-items:center">${head}
+                ${health.partial ? '<span class="tag tag-gray">部分规则不可用</span>' : ''}</span>
+        </div>
+        <div class="card-body">
+            <div class="form-hint" style="margin:0 0 10px">估计值 · 样本 n=${profile.sample_size}；点击样例 ID 跳到文档页对应行。</div>
+            ${rules.map(rule => healthRuleHtml(profile, rule)).join('')
+                || '<div class="profile-unavailable">不可用</div>'}
+        </div>
+    </div>`;
+}
+
+async function refreshProfile() {
+    if (!state.selectedCollection) return;
+    showLoading('重新采样并计算画像...');
+    try {
+        const data = await apiCall(
+            'GET',
+            `/api/collections/${encodeURIComponent(state.selectedCollection)}/profile?topk=100`
+        );
+        state.profile = data;
+        state.profileSampleMeta = data;
+        renderTab();
+        showToast('已重新采样并刷新画像', 'success');
+    } catch (e) {
+        showToast('画像刷新失败: ' + e.message, 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+function openDocFromProfile(id) {
+    if (!id) return;
+    state.pendingDocFocus = String(id);
+    switchTab('documents');
 }
 
 // ================================================================
@@ -2817,7 +3253,8 @@ async function renderDocuments() {
     `;
     renderFilterBuilder('docs');
     renderImportPanel();
-    await loadDocuments();
+    // 复用概览画像的采样上下文：同一 collection + topk + filter + seed → 同一批文档
+    await loadDocuments(state.profileSampleMeta ? state.profileSampleMeta.seed : undefined);
     await loadBackups();
 }
 
@@ -2854,6 +3291,7 @@ function renderDocumentTable() {
 
     if (state.documents.length === 0) {
         content.innerHTML = samplingMetaHtml(meta) + replayBarHtml(meta, 'documents') + renderDocsEmptyState(meta);
+        focusPendingDoc();
         return;
     }
 
@@ -2893,7 +3331,7 @@ function renderDocumentTable() {
                         const fields = doc.fields || doc.metadata || {};
                         const vec = doc.vector || doc.values || [];
                         return `
-                            <tr id="doc-row-${i}">
+                            <tr id="doc-row-${i}" data-doc-id="${escapeAttr(id)}">
                                 <td><input type="checkbox" class="doc-select" data-id="${escapeAttr(id)}" onchange="toggleDocSelection(this)" ${state.docSelection.has(String(id)) ? 'checked' : ''}></td>
                                 <td><strong>${escapeHtml(id)}</strong></td>
                                 ${fieldList.map(k => `<td>${escapeHtml(truncate(fields[k], 30))}</td>`).join('')}
@@ -2921,6 +3359,26 @@ function renderDocumentTable() {
             </table>
         </div>
     `;
+    focusPendingDoc();
+}
+
+// 从概览画像点选样例 ID 跳到文档页：滚动到对应行并展开详情
+function focusPendingDoc() {
+    const target = state.pendingDocFocus;
+    if (!target) return;
+    state.pendingDocFocus = null;
+    const rows = Array.from(document.querySelectorAll('#doc-content tr[data-doc-id]'));
+    const row = rows.find(item => item.dataset.docId === String(target));
+    if (!row) {
+        showToast(`文档 ${target} 不在当前采样视图中`, 'info');
+        return;
+    }
+    row.classList.add('row-highlight');
+    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    const detail = row.nextElementSibling;
+    if (detail && String(detail.id).startsWith('doc-detail-')) {
+        detail.style.display = 'table-row';
+    }
 }
 
 function renderDocsEmptyState(meta) {
