@@ -36,7 +36,7 @@ python app.py
 ## 项目结构
 
 ```
-├── app.py                 # Flask 后端，14 个 API 路由
+├── app.py                 # Flask 后端，24 个 API 路由
 ├── templates/
 │   └── index.html         # 单页前端
 ├── assets/                # 应用图标资源

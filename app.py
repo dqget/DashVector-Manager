@@ -12,6 +12,7 @@ import sys
 import threading
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 from flask import Flask, request, jsonify, render_template
 
@@ -38,15 +39,39 @@ app = Flask(__name__, template_folder='templates')
 
 
 # ============================================================
-#  CORS 支持 - 允许预览代理页面跨域访问 8899 服务
+#  CORS 支持 - 仅放行本地来源（127.0.0.1 / localhost / ::1）
 # ============================================================
+
+# 本机回环主机名：只有这些来源才允许跨域调用本服务。
+# pywebview 窗口与浏览器直连 8899 均属同源请求，不受影响；
+# 静态预览代理（本机其它端口）也在此白名单内。
+LOCAL_ORIGIN_HOSTS = {'127.0.0.1', 'localhost', '::1'}
+
+
+def is_local_origin(origin):
+    """判断 Origin 是否为本机来源（localhost / 127.0.0.1 / ::1 的 http(s) 地址）"""
+    if not origin:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(origin)
+    except ValueError:
+        return False
+    if parsed.scheme not in ('http', 'https'):
+        return False
+    return (parsed.hostname or '').lower() in LOCAL_ORIGIN_HOSTS
+
 
 @app.after_request
 def add_cors_headers(resp):
-    """为所有响应添加跨域头，使静态预览页面也能调用本服务 API"""
-    resp.headers['Access-Control-Allow-Origin'] = '*'
+    """仅对本地来源回显跨域头，拒绝其它站点跨域调用本服务 API"""
+    origin = request.headers.get('Origin')
+    if not is_local_origin(origin):
+        return resp
+    # 回显具体来源而非 *，同时声明按 Origin 变化，避免缓存串味
+    resp.headers['Access-Control-Allow-Origin'] = origin
     resp.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
     resp.headers['Access-Control-Allow-Headers'] = 'Content-Type'
+    resp.headers.add('Vary', 'Origin')
     return resp
 
 
@@ -430,26 +455,50 @@ def safe_jsonify(data):
         return jsonify(json.loads(json.dumps(data, default=to_jsonable)))
 
 
+def normalize_dimension(value):
+    """
+    把维度值安全转换为正整数，非法时返回 None。
+    容忍 '512'、512.0、'512.0' 等写法；0、负数、布尔值、
+    非数字字符串、None 一律视为无效。
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        dim = int(value)
+    except (TypeError, ValueError, OverflowError):
+        # 字符串/浮点写法（如 '512.0'）再试一次浮点解析
+        try:
+            dim = int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return dim if dim > 0 else None
+
+
 def extract_dimension(info, default=128):
     """
     从集合详情（dict 或 protobuf CollectionInfo）提取向量维度。
     protobuf 对象直接访问 .dimension；dict 走多字段兼容。
+    维度值缺失或非数字时返回 default，不抛异常。
     """
     if info is None:
         return default
     # protobuf CollectionInfo: 有 dimension 属性
-    if hasattr(info, 'dimension') and info.dimension:
-        return int(info.dimension)
+    if hasattr(info, 'dimension'):
+        dim = normalize_dimension(getattr(info, 'dimension', None))
+        if dim:
+            return dim
     # dict: 兼容多种字段名
     if isinstance(info, dict):
         for key in ('dimension', 'dims', 'dim'):
-            v = info.get(key)
-            if v:
-                return int(v)
+            dim = normalize_dimension(info.get(key))
+            if dim:
+                return dim
         # MessageToDict 转出的 camelCase 键名兜底
         for key in info:
-            if 'dimension' in key.lower() and info[key]:
-                return int(info[key])
+            if 'dimension' in key.lower():
+                dim = normalize_dimension(info[key])
+                if dim:
+                    return dim
     return default
 
 
@@ -947,7 +996,12 @@ def fetch_docs(name):
     """
     浏览文档 — 使用随机向量查询获取文档列表
     DashVector 无直接 "列出全部文档" API，
-    此处用随机向量 + topk 模拟分页浏览
+    此处用随机向量 + topk 模拟分页浏览。
+
+    注意：返回的是"随机中心点的 TopK 近邻"采样结果，
+    既不是全量列表，也不可复现（每次随机中心不同）。
+    响应中通过 sampled / sample_method / sample_note 明确标识，
+    避免调用方（前端）把它当成全量数据。
     """
     client, err = require_client()
     if err:
@@ -976,7 +1030,12 @@ def fetch_docs(name):
             return safe_jsonify({
                 'docs': docs,
                 'dimension': dimension,
-                'count': len(docs)
+                'count': len(docs),
+                'topk': topk,
+                'sampled': True,
+                'sample_method': 'random_vector_topk',
+                'sample_note': ('随机采样（以随机向量取 TopK 近邻）：仅覆盖集合中的部分文档，'
+                                '每次刷新结果可能不同，不代表全量数据')
             })
         else:
             return jsonify({'error': results}), 400

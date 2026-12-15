@@ -371,6 +371,17 @@
         .tag-orange { background: var(--primary-light); color: var(--primary); }
         .tag-gray { background: var(--border-light); color: var(--text-muted); }
 
+        /* ---- 采样说明提示条 ---- */
+        .sample-notice {
+            display: flex; align-items: flex-start; gap: 8px;
+            padding: 10px 12px; margin-bottom: 12px;
+            border: 1px solid var(--warning);
+            border-radius: var(--radius);
+            background: var(--warning-light); color: var(--warning);
+            font-size: 12px; line-height: 1.6;
+        }
+        .sample-notice strong { font-weight: 600; }
+
         /* ---- 模态框 ---- */
         .modal-overlay {
             position: fixed; inset: 0; background: rgba(0,0,0,0.4);
@@ -746,6 +757,8 @@ const state = {
     currentTab: 'overview',
     documents: [],
     documentDimension: 128,
+    documentSampled: false,      // 文档列表是否为随机采样结果（非全量）
+    documentSampleNote: '',      // 后端返回的采样说明文案
     searchResults: [],
     charts: {}
 };
@@ -1663,6 +1676,8 @@ async function loadDocuments() {
         const data = await apiCall('GET', `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs?topk=${topk}`);
         state.documents = data.docs || [];
         state.documentDimension = data.dimension || 128;
+        state.documentSampled = !!data.sampled;
+        state.documentSampleNote = data.sample_note || '';
         renderDocumentTable();
     } catch (e) {
         content.innerHTML = `<div class="empty-state"><div class="empty-state-icon">⚠</div><div class="empty-state-title">加载失败</div><div class="empty-state-desc">${escapeHtml(e.message)}</div></div>`;
@@ -1687,8 +1702,19 @@ function renderDocumentTable() {
     const fieldList = Array.from(fieldKeys).slice(0, 6);
 
     content.innerHTML = `
+        ${state.documentSampled ? `
+        <div class="sample-notice">
+            <span style="flex:none">⚠</span>
+            <div>
+                <strong>随机采样结果，非全量列表。</strong>
+                <div style="margin-top:4px">${escapeHtml(state.documentSampleNote)}</div>
+                <div style="margin-top:4px">如需查看具体文档，请改用「向量搜索」按 ID / 向量精确查询。</div>
+            </div>
+        </div>` : ''}
         <p style="margin-bottom:12px;font-size:13px;color:var(--text-secondary)">
-            共 <strong>${state.documents.length}</strong> 条文档，向量维度: ${state.documentDimension}
+            ${state.documentSampled
+                ? `本次采样 <strong>${state.documents.length}</strong> 条文档（非全量）`
+                : `共 <strong>${state.documents.length}</strong> 条文档`}，向量维度: ${state.documentDimension}
         </p>
         <div class="table-wrap">
             <table class="data-table">
