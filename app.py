@@ -6,8 +6,10 @@ DashVector 可视化工具 — Flask 后端
 """
 
 import json
+import math
 import os
 import random
+import re
 import sys
 import threading
 import traceback
@@ -454,6 +456,281 @@ def extract_dimension(info, default=128):
 
 
 # ============================================================
+#  过滤表达式构造（DashVector filter 语法）
+# ============================================================
+
+# DashVector filter 表达式：<field> <operator> <value>，
+# 多条条件用 and / or 组合，支持括号。字符串值用引号包裹，
+# 列表值用 (v1, v2) 形式。参考官方条件过滤检索文档。
+
+# 字段名规则：字母或下划线开头，仅含字母、数字、下划线
+FILTER_FIELD_PATTERN = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+FILTER_FIELD_MAX_LENGTH = 128
+FILTER_MAX_CONDITIONS = 20
+FILTER_MAX_STRING_LENGTH = 1024
+FILTER_MAX_EXPRESSION_LENGTH = 4096
+
+FILTER_LOGICS = ('and', 'or')
+FILTER_OPERATORS = ('=', '!=', '>', '>=', '<', '<=', 'in', 'not in', 'like')
+FILTER_LIST_OPERATORS = ('in', 'not in')
+FILTER_VALUE_TYPES = ('string', 'number', 'boolean', 'string_list', 'number_list')
+FILTER_LIST_VALUE_TYPES = ('string_list', 'number_list')
+# 与逻辑运算符/字面量同名的字段无法安全出现在表达式中
+FILTER_RESERVED_FIELDS = frozenset({
+    'and', 'or', 'not', 'in', 'like', 'true', 'false', 'null'
+})
+
+
+class FilterExpressionError(ValueError):
+    """结构化过滤条件无法转换为合法的 DashVector 表达式。"""
+
+
+def validate_filter_field(field):
+    """
+    校验过滤字段名（基本校验，不做 Schema 存在性检查）。
+    合法时返回 None，否则返回错误提示。
+    """
+    if not isinstance(field, str) or not field.strip():
+        return '字段名不能为空'
+    name = field.strip()
+    if len(name) > FILTER_FIELD_MAX_LENGTH:
+        return f'字段名长度不能超过 {FILTER_FIELD_MAX_LENGTH} 个字符'
+    if not FILTER_FIELD_PATTERN.match(name):
+        return f'字段名 "{name}" 不合法：需以字母或下划线开头，且只能包含字母、数字、下划线'
+    if name.lower() in FILTER_RESERVED_FIELDS:
+        return f'字段名 "{name}" 是保留字，不能作为过滤字段'
+    return None
+
+
+def _escape_filter_string(value):
+    """把值转为带双引号的 DashVector 字符串字面量。"""
+    if isinstance(value, bool) or value is None:
+        raise FilterExpressionError('字符串值无效')
+    text = str(value)
+    if len(text) > FILTER_MAX_STRING_LENGTH:
+        raise FilterExpressionError(f'字符串值长度不能超过 {FILTER_MAX_STRING_LENGTH} 个字符')
+    if any(ch in text for ch in ('\n', '\r', '\x00')):
+        raise FilterExpressionError('字符串值不能包含换行符或空字符')
+    escaped = text.replace('\\', '\\\\').replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _format_filter_number(value):
+    """把值转为 DashVector 数值字面量（int / float）。"""
+    if isinstance(value, bool) or value is None:
+        raise FilterExpressionError('数值无效')
+
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            raise FilterExpressionError('数值不能为空')
+        try:
+            number = float(text)
+        except ValueError:
+            raise FilterExpressionError(f'数值 "{value}" 不合法')
+    elif isinstance(value, (int, float)):
+        number = value
+    else:
+        raise FilterExpressionError(f'数值 "{value}" 不合法')
+
+    if isinstance(number, float) and not math.isfinite(number):
+        raise FilterExpressionError('数值必须是有限数字')
+    if isinstance(number, int):
+        return str(number)
+    if number.is_integer():
+        return str(int(number))
+    return repr(number)
+
+
+def _format_filter_boolean(value):
+    """把值转为 true / false 字面量。"""
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ('true', 'false'):
+            return text
+    raise FilterExpressionError(f'布尔值 "{value}" 不合法，只能是 true 或 false')
+
+
+def _split_filter_list(value):
+    """把列表值统一拆成元素列表，支持数组或英文逗号分隔字符串。"""
+    if isinstance(value, str):
+        items = [item.strip() for item in value.split(',')]
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        raise FilterExpressionError('列表值必须是数组或英文逗号分隔的字符串')
+
+    if not items or any(isinstance(item, str) and not item.strip() for item in items):
+        raise FilterExpressionError('列表值不能为空，多个值请用英文逗号分隔')
+    if len(items) > 100:
+        raise FilterExpressionError('列表值最多支持 100 个元素')
+    return items
+
+
+def format_filter_value(value, value_type='string'):
+    """按值类型格式化过滤值字面量。"""
+    if not isinstance(value_type, str) or value_type.strip().lower() not in FILTER_VALUE_TYPES:
+        raise FilterExpressionError(f'不支持的值类型: {value_type}')
+    value_type = value_type.strip().lower()
+
+    if value_type == 'string':
+        return _escape_filter_string(value)
+    if value_type == 'number':
+        return _format_filter_number(value)
+    if value_type == 'boolean':
+        return _format_filter_boolean(value)
+    if value_type == 'string_list':
+        items = _split_filter_list(value)
+        return '(' + ', '.join(_escape_filter_string(item) for item in items) + ')'
+    # number_list
+    items = _split_filter_list(value)
+    return '(' + ', '.join(_format_filter_number(item) for item in items) + ')'
+
+
+def build_filter_condition(field, operator, value, value_type='string'):
+    """
+    构造单条过滤条件，返回形如 ``age > 18`` 的表达式。
+    参数不合法时抛出 FilterExpressionError。
+    """
+    err = validate_filter_field(field)
+    if err:
+        raise FilterExpressionError(err)
+
+    if not isinstance(operator, str) or not operator.strip():
+        raise FilterExpressionError('运算符不能为空')
+    op = operator.strip().lower()
+    if op not in FILTER_OPERATORS:
+        raise FilterExpressionError(
+            f'不支持的运算符 "{operator}"，可选: {", ".join(FILTER_OPERATORS)}'
+        )
+
+    if not isinstance(value_type, str) or value_type.strip().lower() not in FILTER_VALUE_TYPES:
+        raise FilterExpressionError(f'不支持的值类型: {value_type}')
+    vtype = value_type.strip().lower()
+
+    if op == 'like' and vtype != 'string':
+        raise FilterExpressionError('like 运算符只支持字符串值')
+    if op in FILTER_LIST_OPERATORS and vtype not in FILTER_LIST_VALUE_TYPES:
+        raise FilterExpressionError(
+            f'{op} 运算符需要列表值类型（string_list 或 number_list）'
+        )
+    if op not in FILTER_LIST_OPERATORS and vtype in FILTER_LIST_VALUE_TYPES:
+        raise FilterExpressionError(
+            f'{op} 运算符不支持列表值类型，请改用 in 或 not in'
+        )
+    if vtype == 'boolean' and op not in ('=', '!='):
+        raise FilterExpressionError('布尔值只支持 = 或 != 运算符')
+
+    return f'{field.strip()} {op} {format_filter_value(value, vtype)}'
+
+
+def build_filter_expression(conditions, logic='and'):
+    """
+    把结构化条件转换为一整条 DashVector 过滤表达式。
+
+    conditions: [{field, operator, value, value_type}, ...]
+    logic:      'and' / 'or'，多条条件时的组合方式
+    返回表达式字符串；无有效条件时返回空串（表示不过滤）。
+    """
+    if conditions is None:
+        conditions = []
+    if not isinstance(conditions, (list, tuple)):
+        raise FilterExpressionError('conditions 必须是条件数组')
+    if len(conditions) > FILTER_MAX_CONDITIONS:
+        raise FilterExpressionError(f'最多支持 {FILTER_MAX_CONDITIONS} 条条件')
+
+    if not isinstance(logic, str) or logic.strip().lower() not in FILTER_LOGICS:
+        raise FilterExpressionError('条件组合方式必须是 and 或 or')
+    joiner = ' ' + logic.strip().lower() + ' '
+
+    parts = []
+    for index, condition in enumerate(conditions, 1):
+        if not isinstance(condition, dict):
+            raise FilterExpressionError(f'第 {index} 条条件格式不正确')
+        operator = condition.get('operator')
+        op_norm = operator.strip().lower() if isinstance(operator, str) else ''
+        value_type = condition.get('value_type')
+        if not value_type:
+            value_type = 'string_list' if op_norm in FILTER_LIST_OPERATORS else 'string'
+        try:
+            parts.append(build_filter_condition(
+                condition.get('field'),
+                operator,
+                condition.get('value'),
+                value_type
+            ))
+        except FilterExpressionError as e:
+            raise FilterExpressionError(f'第 {index} 条条件: {e}')
+
+    if not parts:
+        return ''
+    if len(parts) == 1:
+        return parts[0]
+
+    expression = '(' + joiner.join(parts) + ')'
+    if len(expression) > FILTER_MAX_EXPRESSION_LENGTH:
+        raise FilterExpressionError('过滤表达式过长，请减少条件数量或缩短值')
+    return expression
+
+
+def validate_filter_expression(expression):
+    """
+    对最终过滤表达式做基础语法校验：长度、括号/引号配对、是否含比较运算符。
+    不做完整语法解析，最终仍以 DashVector 服务端校验为准。
+    空表达式表示不过滤，返回 None；否则返回错误提示。
+    """
+    if expression is None:
+        return None
+    if not isinstance(expression, str):
+        return '过滤表达式必须是字符串'
+
+    expr = expression.strip()
+    if not expr:
+        return None
+    if len(expr) > FILTER_MAX_EXPRESSION_LENGTH:
+        return '过滤表达式过长'
+
+    depth = 0
+    quote = None
+    escaped = False
+    for ch in expr:
+        if quote:
+            if escaped:
+                escaped = False
+            elif ch == '\\':
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+        elif ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+            if depth < 0:
+                return '过滤表达式括号不匹配'
+    if quote:
+        return '过滤表达式引号未闭合'
+    if depth:
+        return '过滤表达式括号不匹配'
+
+    if re.match(r'^\s*(?:and|or)\b', expr, re.IGNORECASE):
+        return '过滤表达式不完整，缺少左侧条件'
+    if re.search(
+        r'(?:!=|>=|<=|=|>|<|\bin\b|\bnot\s+in\b|\blike\b|\band\b|\bor\b)\s*$',
+        expr, re.IGNORECASE
+    ):
+        return '过滤表达式不完整，运算符缺少操作数'
+
+    if not re.search(r'!=|>=|<=|=|>|<|\bin\b|\bnot\s+in\b|\blike\b', expr, re.IGNORECASE):
+        return '过滤表达式缺少比较运算符'
+    return None
+
+
+# ============================================================
 #  路由 — 页面
 # ============================================================
 
@@ -746,6 +1023,30 @@ def health():
     })
 
 
+# ============================================================
+#  路由 — 过滤表达式构造
+# ============================================================
+
+@app.route('/api/filter/build', methods=['POST'])
+def build_filter():
+    """
+    把前端「字段 / 操作符 / 值」结构化条件转换为 DashVector filter 表达式。
+    纯计算、不依赖 DashVector 连接，便于前端实时预览。
+    """
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = {}
+    try:
+        expression = build_filter_expression(
+            data.get('conditions') or [],
+            data.get('logic') or 'and'
+        )
+    except FilterExpressionError as e:
+        return jsonify({'valid': False, 'error': str(e)}), 400
+    return jsonify({'valid': True, 'expression': expression})
+
+
+
 @app.route('/api/connect', methods=['POST'])
 def connect():
     """
@@ -954,6 +1255,11 @@ def fetch_docs(name):
         return err
 
     topk = request.args.get('topk', 100, type=int)
+    filter_cond = (request.args.get('filter') or '').strip()
+    if filter_cond:
+        filter_err = validate_filter_expression(filter_cond)
+        if filter_err:
+            return jsonify({'error': filter_err}), 400
 
     try:
         # 先获取集合维度信息
@@ -968,7 +1274,10 @@ def fetch_docs(name):
         # 用随机向量查询获取文档
         collection = client.get(name)
         random_vector = [random.random() for _ in range(dimension)]
-        resp = collection.query(vector=random_vector, topk=topk, include_vector=True)
+        query_kwargs = {'topk': topk, 'include_vector': True}
+        if filter_cond:
+            query_kwargs['filter'] = filter_cond
+        resp = collection.query(vector=random_vector, **query_kwargs)
         ok, results = format_response(resp)
 
         if ok:
@@ -1067,10 +1376,17 @@ def query_collection(name):
     doc_id = data.get('id')
     topk = data.get('topk', 10)
     filter_cond = data.get('filter')
+    if isinstance(filter_cond, str):
+        filter_cond = filter_cond.strip()
     include_vector = data.get('include_vector', True)
 
     if not vector and not doc_id:
         return jsonify({'error': '请提供 vector 或 id 参数'}), 400
+
+    if filter_cond:
+        filter_err = validate_filter_expression(filter_cond)
+        if filter_err:
+            return jsonify({'error': filter_err}), 400
 
     try:
         collection = client.get(name)
