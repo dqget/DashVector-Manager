@@ -166,14 +166,14 @@ def test_docs_returns_full_sample_meta(client, connect):
 
     data = client.get(
         '/api/collections/c1/docs',
-        query_string={'topk': '7', 'filter': 'age > 18'},
+        query_string={'topk': '7', 'filter': 'age > 18', 'seed': '42'},
     ).get_json()
 
     for field in SAMPLE_META_FIELDS:
         assert field in data
     assert data['collection'] == 'c1'
     assert data['topk'] == 7
-    assert data['seed'] is None
+    assert data['seed'] == 42
     assert data['filter'] == 'age > 18'
     assert data['sampled'] is True
     assert data['method'] == 'random_vector_topk'
@@ -187,13 +187,13 @@ def test_docs_returns_full_sample_meta(client, connect):
 def test_visualize_returns_full_sample_meta(client, connect):
     fake = connect(make_docs([[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]]), dimension=2)
 
-    data = client.get('/api/collections/c1/visualize?topk=900').get_json()
+    data = client.get('/api/collections/c1/visualize?topk=900&seed=42').get_json()
 
     for field in SAMPLE_META_FIELDS:
         assert field in data
     assert data['collection'] == 'c1'
     assert data['topk'] == app_module.SAMPLE_TOPK_LIMIT
-    assert data['seed'] is None
+    assert data['seed'] == 42
     assert data['filter'] is None
     assert data['sampled'] is True
     assert data['method'] == 'random_vector_topk'
@@ -208,7 +208,7 @@ def test_query_returns_full_sample_meta(client, connect):
 
     resp = client.post(
         '/api/collections/c1/query',
-        json={'vector': [0.1, 0.2], 'topk': 25, 'filter': 'age > 18'},
+        json={'vector': [0.1, 0.2], 'topk': 25, 'filter': 'age > 18', 'seed': 42},
     )
 
     assert resp.status_code == 200
@@ -217,7 +217,7 @@ def test_query_returns_full_sample_meta(client, connect):
         assert field in data
     assert data['collection'] == 'c1'
     assert data['topk'] == 25
-    assert data['seed'] is None
+    assert data['seed'] == 42
     assert data['filter'] == 'age > 18'
     assert data['sampled'] is False
     assert data['method'] == 'exact_query'
