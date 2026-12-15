@@ -400,6 +400,10 @@
             font-size: 12px; line-height: 1.6;
         }
         .sample-notice strong { font-weight: 600; }
+        .sample-notice.info {
+            border-color: var(--secondary);
+            background: var(--secondary-light); color: var(--secondary);
+        }
 
         /* ---- 模态框 ---- */
         .modal-overlay {
@@ -895,12 +899,13 @@ const state = {
     currentTab: 'overview',
     documents: [],
     documentDimension: 128,
-    documentSampled: false,      // 文档列表是否为随机采样结果（非全量）
-    documentSampleNote: '',      // 后端返回的采样说明文案
+    documentSampleMeta: null,   // /docs 返回的统一采样元信息
     documentsFilter: '',      // 文档浏览页已应用的过滤表达式
     filterBuilders: {},       // 过滤构造器状态（docs / search）
     filterFieldOptions: {},   // 各构造器的字段名候选
     searchResults: [],
+    searchSampleMeta: null,   // /query 返回的统一采样元信息
+    visualizeSampleMeta: null, // /visualize 返回的统一采样元信息
     charts: {}
 };
 
@@ -2242,6 +2247,38 @@ function searchFieldKeys() {
 }
 
 // ================================================================
+//  取数元信息（/docs、/query、/visualize 共用同一套徽标/提示）
+// ================================================================
+function sampleMethodLabel(method) {
+    const labels = {
+        random_vector_topk: '随机向量 TopK 近邻',
+        exact_query: '精确 TopK 检索'
+    };
+    return labels[method] || method || '未知方式';
+}
+
+function samplingMetaHtml(meta) {
+    if (!meta || !meta.method) return '';
+    const sampled = !!meta.sampled;
+    const parts = [];
+    if (meta.topk !== null && meta.topk !== undefined) parts.push(`TopK ${meta.topk}`);
+    parts.push(`方式：${sampleMethodLabel(meta.method)}`);
+    if (meta.filter) parts.push(`过滤：${meta.filter}`);
+    if (meta.seed !== null && meta.seed !== undefined) parts.push(`seed ${meta.seed}`);
+    return `
+        <div class="sample-notice ${sampled ? '' : 'info'}">
+            <span style="flex:none">${sampled ? '⚠' : 'ℹ'}</span>
+            <div>
+                <strong>${sampled ? '随机采样结果，非全量列表。' : '精确检索结果（非随机采样）。'}</strong>
+                <div style="margin-top:4px">${escapeHtml(parts.join(' · '))}</div>
+                <div style="margin-top:4px">${sampled
+                    ? '仅覆盖集合中的部分文档；TopK 与过滤条件保持不变时刷新仍会重新采样。'
+                    : '结果来自指定向量 / ID 的精确 TopK 查询。'}</div>
+            </div>
+        </div>`;
+}
+
+// ================================================================
 //  文档浏览页
 // ================================================================
 async function renderDocuments() {
@@ -2249,7 +2286,7 @@ async function renderDocuments() {
         <div class="card">
             <div class="card-header">
                 <span class="card-title">过滤条件构造器</span>
-                <span class="form-hint" style="margin:0">可选，留空表示浏览全部文档</span>
+                <span class="form-hint" style="margin:0">可选，留空则不做过滤（结果仍为随机采样，非全量）</span>
             </div>
             <div class="card-body">
                 <div id="filter-builder-docs"></div>
@@ -2292,8 +2329,7 @@ async function loadDocuments() {
         const data = await apiCall('GET', `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs?${query}`);
         state.documents = data.docs || [];
         state.documentDimension = data.dimension || 128;
-        state.documentSampled = !!data.sampled;
-        state.documentSampleNote = data.sample_note || '';
+        state.documentSampleMeta = data;
         renderDocumentTable();
     } catch (e) {
         content.innerHTML = `<div class="empty-state"><div class="empty-state-icon">⚠</div><div class="empty-state-title">加载失败</div><div class="empty-state-desc">${escapeHtml(e.message)}</div></div>`;
@@ -2304,8 +2340,10 @@ function renderDocumentTable() {
     const content = document.getElementById('doc-content');
     if (!content) return;
 
+    const meta = state.documentSampleMeta || {};
+
     if (state.documents.length === 0) {
-        content.innerHTML = '<div class="empty-state"><div class="empty-state-icon">📄</div><div class="empty-state-title">集合中没有文档</div><div class="empty-state-desc">该集合可能为空</div></div>';
+        content.innerHTML = samplingMetaHtml(meta) + renderDocsEmptyState(meta);
         return;
     }
 
@@ -2320,17 +2358,9 @@ function renderDocumentTable() {
 
     const filterExpr = (state.documentsFilter || '').trim();
     content.innerHTML = `
-        ${state.documentSampled ? `
-        <div class="sample-notice">
-            <span style="flex:none">⚠</span>
-            <div>
-                <strong>随机采样结果，非全量列表。</strong>
-                <div style="margin-top:4px">${escapeHtml(state.documentSampleNote)}</div>
-                <div style="margin-top:4px">如需查看具体文档，请改用「向量搜索」按 ID / 向量精确查询。</div>
-            </div>
-        </div>` : ''}
+        ${samplingMetaHtml(meta)}
         <p style="margin-bottom:12px;font-size:13px;color:var(--text-secondary)">
-            ${state.documentSampled
+            ${meta.sampled
                 ? `本次采样 <strong>${state.documents.length}</strong> 条文档（非全量）`
                 : `共 <strong>${state.documents.length}</strong> 条文档`}，向量维度: ${state.documentDimension}
         </p>
@@ -2379,6 +2409,38 @@ function renderDocumentTable() {
     `;
 }
 
+function renderDocsEmptyState(meta) {
+    const reason = meta.empty_reason || (meta.filter ? 'filter_no_match' : 'collection_empty');
+    const configs = {
+        collection_empty: {
+            icon: '📄',
+            title: '集合中确实没有文档',
+            desc: '当前集合为空，请先插入文档后再浏览。'
+        },
+        filter_no_match: {
+            icon: '🔎',
+            title: '过滤条件没有匹配的文档',
+            desc: '集合中可能有文档，但都不满足当前过滤条件；可调整或清空过滤条件后重试。'
+        },
+        sample_no_hit: {
+            icon: '🎲',
+            title: '本次随机采样未命中文档',
+            desc: '集合非空，但这次随机采样没有取到文档；可刷新重试或增大显示数量。'
+        }
+    };
+    const cfg = configs[reason] || configs.collection_empty;
+    const filterLine = meta.filter
+        ? `<div class="filter-active" style="margin-top:12px">当前过滤：<code>${escapeHtml(meta.filter)}</code></div>`
+        : '';
+    return `
+        <div class="empty-state">
+            <div class="empty-state-icon">${cfg.icon}</div>
+            <div class="empty-state-title">${cfg.title}</div>
+            <div class="empty-state-desc">${cfg.desc}</div>
+            ${filterLine}
+        </div>`;
+}
+
 function toggleDocDetail(index) {
     const row = document.getElementById(`doc-detail-${index}`);
     if (row) row.style.display = row.style.display === 'none' ? 'table-row' : 'none';
@@ -2395,6 +2457,7 @@ async function deleteDoc(id) {
     try {
         await apiCall('DELETE', `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs`, { ids: [id] });
         showToast(`文档 ${id} 已删除`, 'success');
+        // 沿用当前 TopK 与过滤条件刷新；随机采样本身会重新取中心，提示条已明确说明
         await loadDocuments();
     } catch (e) {
         showToast('删除失败: ' + e.message, 'error');
@@ -2547,6 +2610,7 @@ async function performSearch() {
     try {
         const data = await apiCall('POST', `/api/collections/${encodeURIComponent(state.selectedCollection)}/query`, body);
         state.searchResults = data.results || [];
+        state.searchSampleMeta = data;
         renderSearchResults();
     } catch (e) {
         resultsEl.innerHTML = `<div class="empty-state"><div class="empty-state-icon">⚠</div><div class="empty-state-title">搜索失败</div><div class="empty-state-desc">${escapeHtml(e.message)}</div></div>`;
@@ -2559,10 +2623,19 @@ async function performSearch() {
 function renderSearchResults() {
     const resultsEl = document.getElementById('search-results');
     const countEl = document.getElementById('result-count');
+    const meta = state.searchSampleMeta || {};
 
     if (state.searchResults.length === 0) {
         countEl.textContent = '';
-        resultsEl.innerHTML = '<div class="empty-state"><div class="empty-state-icon">📭</div><div class="empty-state-title">无搜索结果</div></div>';
+        const emptyCopy = meta.filter
+            ? { icon: '🔎', title: '过滤条件没有匹配的文档', desc: '可调整或清空过滤条件后重新搜索。' }
+            : { icon: '📭', title: '没有匹配的文档', desc: '集合中可能没有可检索的文档，或查询条件过于严格。' };
+        resultsEl.innerHTML = samplingMetaHtml(meta) + `
+            <div class="empty-state">
+                <div class="empty-state-icon">${emptyCopy.icon}</div>
+                <div class="empty-state-title">${emptyCopy.title}</div>
+                <div class="empty-state-desc">${emptyCopy.desc}</div>
+            </div>`;
         return;
     }
 
@@ -2578,6 +2651,7 @@ function renderSearchResults() {
     setFilterFieldOptions('search', searchFieldKeys());
 
     resultsEl.innerHTML = `
+        ${samplingMetaHtml(meta)}
         <div class="table-wrap" style="margin-bottom:16px">
             <table class="data-table">
                 <thead>
@@ -2705,7 +2779,6 @@ function renderVisualize() {
                         <option value="100">100</option>
                         <option value="200" selected>200</option>
                         <option value="500">500</option>
-                        <option value="1000">1000</option>
                     </select>
                     <button class="btn btn-primary btn-sm" style="margin-left:8px" onclick="loadVisualization()">生成可视化</button>
                 </div>
@@ -2731,6 +2804,7 @@ async function loadVisualization() {
 
     try {
         const data = await apiCall('GET', `/api/collections/${encodeURIComponent(state.selectedCollection)}/visualize?topk=${topk}`);
+        state.visualizeSampleMeta = data;
         renderScatterPlot(data);
     } catch (e) {
         content.innerHTML = `<div class="empty-state"><div class="empty-state-icon">⚠</div><div class="empty-state-title">可视化失败</div><div class="empty-state-desc">${escapeHtml(e.message)}</div></div>`;
@@ -2745,13 +2819,15 @@ function renderScatterPlot(data) {
     const ev = data.explained_variance || [0, 0];
     const dim = data.dimension || '-';
     const total = data.total_docs || 0;
+    const meta = state.visualizeSampleMeta || {};
 
     if (points.length === 0) {
-        content.innerHTML = '<div class="empty-state"><div class="empty-state-icon">📭</div><div class="empty-state-title">无数据</div></div>';
+        content.innerHTML = samplingMetaHtml(meta) + '<div class="empty-state"><div class="empty-state-icon">📭</div><div class="empty-state-title">无数据</div></div>';
         return;
     }
 
     content.innerHTML = `
+        ${samplingMetaHtml(meta)}
         <div class="stat-grid" style="margin-bottom:16px">
             <div class="stat-card">
                 <div class="stat-label">原始维度</div>

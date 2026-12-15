@@ -7,4 +7,4 @@ CI 打 v* tag 时会把 tag 写进 `_version.py`，app.py 优先读取它；
 "源码运行永远提示有新版本"的假更新。
 """
 
-APP_VERSION = '1.1.3'
+APP_VERSION = '1.1.4'
