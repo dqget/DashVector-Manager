@@ -405,6 +405,57 @@
             background: var(--secondary-light); color: var(--secondary);
         }
 
+        /* ---- 小批量导入 ---- */
+        .import-toolbar {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+            margin-bottom: 12px;
+        }
+        .import-toolbar input[type="file"] {
+            font-size: 12px; color: var(--text-secondary);
+            max-width: 260px;
+        }
+        .import-progress-track {
+            height: 8px; border-radius: 999px; overflow: hidden;
+            background: var(--border-light); margin: 10px 0 6px;
+        }
+        .import-progress-bar {
+            height: 100%; width: 0; background: var(--primary);
+            transition: width 0.2s ease;
+        }
+        .import-stat {
+            display: flex; flex-wrap: wrap; gap: 16px;
+            font-size: 12px; color: var(--text-secondary);
+        }
+        .import-stat strong { color: var(--text); }
+        .import-error-list {
+            max-height: 240px; overflow-y: auto;
+            border: 1px solid var(--border); border-radius: var(--radius);
+            margin-top: 8px;
+        }
+        .import-error-item {
+            padding: 6px 10px; font-size: 12px;
+            border-bottom: 1px solid var(--border-light);
+            cursor: pointer;
+        }
+        .import-error-item:last-child { border-bottom: none; }
+        .import-error-item:hover { background: var(--bg); }
+        .import-error-row {
+            display: inline-block; min-width: 52px;
+            font-family: var(--mono); font-size: 11px;
+            color: var(--primary); text-decoration: underline;
+            cursor: pointer;
+        }
+        .import-preview-row.flash td {
+            background: var(--primary-light);
+            transition: background 0.4s ease;
+        }
+        .backup-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+        .backup-empty {
+            padding: 16px; text-align: center;
+            font-size: 12px; color: var(--text-muted);
+            border: 1px dashed var(--border); border-radius: var(--radius);
+        }
+
         /* ---- 采样重放 / 复现参数 ---- */
         .replay-bar {
             display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
@@ -951,6 +1002,10 @@ const state = {
     lastSearchRequest: null,  // 最近一次成功搜索的请求参数（用于复制复现参数）
     pendingSimilar: null,     // 从文档/结果跳转到搜索页时待填充的 ID+向量
     visualizeSampleMeta: null, // /visualize 返回的统一采样元信息
+    docSelection: new Set(),  // 文档页当前勾选的 ID（只作用于本页采样结果）
+    importSession: null,      // 导入流程：{token, preview, dryRun, progress, collection}
+    importTimer: null,        // 导入进度轮询定时器
+    backups: [],              // 本机删除备份列表
     charts: {}
 };
 
@@ -1875,6 +1930,10 @@ async function selectCollection(name) {
         state.documentsFilter = '';
         state.filterBuilders = {};
         state.filterFieldOptions = {};
+        // 导入会话与勾选状态都属于具体集合，切集合时一并重置
+        resetImportState();
+        state.docSelection = new Set();
+        state.backups = [];
     }
     state.selectedCollection = name;
     renderCollectionItems();
@@ -2697,6 +2756,31 @@ async function renderDocuments() {
         </div>
         <div class="card">
             <div class="card-header">
+                <span class="card-title">批量导入 — ${escapeHtml(state.selectedCollection)}</span>
+                <span class="tag tag-gray">JSONL / CSV · 单文件 ≤20MB</span>
+            </div>
+            <div class="card-body" id="import-panel">
+                <div class="sample-notice info">
+                    <span style="flex:none">ℹ</span>
+                    <div>
+                        <strong>先预览、再校验、最后提交；提交前不会写入集合。</strong>
+                        <div style="margin-top:4px">默认 insert 语义：与已有文档 ID 重复时会报错，不覆盖原文档；可切换 upsert 覆盖写入。写入按固定批大小分批提交，单批失败只影响该批。</div>
+                    </div>
+                </div>
+                <div class="import-toolbar">
+                    <input type="file" id="import-file" accept=".jsonl,.ndjson,.csv">
+                    <select class="form-select" id="import-mode" style="width:auto">
+                        <option value="insert">插入（重复 ID 报错，不覆盖）</option>
+                        <option value="upsert">覆盖（upsert，重复 ID 覆盖）</option>
+                    </select>
+                    <button class="btn btn-secondary btn-sm" id="import-preview-btn" onclick="previewImportFile()">上传并预览</button>
+                </div>
+                <div id="import-preview"></div>
+                <div id="import-progress"></div>
+            </div>
+        </div>
+        <div class="card">
+            <div class="card-header">
                 <span class="card-title">文档列表 — ${escapeHtml(state.selectedCollection)}</span>
                 <div>
                     <label style="font-size:12px;color:var(--text-secondary)">显示数量</label>
@@ -2711,15 +2795,30 @@ async function renderDocuments() {
                         <input type="checkbox" id="doc-export-vector"> 含向量
                     </label>
                     <button class="btn btn-secondary btn-sm" style="margin-left:8px" onclick="exportCurrentView('documents')">导出本页</button>
+                    <button class="btn btn-danger btn-sm" id="doc-delete-selected" style="margin-left:8px" onclick="deleteSelectedDocs()" disabled>删除选中 (0)</button>
                 </div>
             </div>
             <div class="card-body" id="doc-content">
                 <div class="empty-state"><div class="empty-state-icon">📄</div><div class="empty-state-title">点击刷新加载文档</div></div>
             </div>
         </div>
+        <div class="card">
+            <div class="card-header">
+                <span class="card-title">删除备份（本机）</span>
+                <div>
+                    <span class="form-hint" style="margin-right:8px">删除前自动备份到配置目录的 backups/</span>
+                    <button class="btn btn-secondary btn-sm" onclick="loadBackups()">刷新</button>
+                </div>
+            </div>
+            <div class="card-body" id="backup-content">
+                <div class="backup-empty">加载备份列表中...</div>
+            </div>
+        </div>
     `;
     renderFilterBuilder('docs');
+    renderImportPanel();
     await loadDocuments();
+    await loadBackups();
 }
 
 async function loadDocuments(seed, topkOverride) {
@@ -2739,7 +2838,9 @@ async function loadDocuments(seed, topkOverride) {
         state.documents = data.docs || [];
         state.documentDimension = data.dimension || 128;
         state.documentSampleMeta = data;
+        state.docSelection = new Set();
         renderDocumentTable();
+        updateDocSelectionUI();
     } catch (e) {
         content.innerHTML = `<div class="empty-state"><div class="empty-state-icon">⚠</div><div class="empty-state-title">加载失败</div><div class="empty-state-desc">${escapeHtml(e.message)}</div></div>`;
     }
@@ -2779,6 +2880,7 @@ function renderDocumentTable() {
             <table class="data-table">
                 <thead>
                     <tr>
+                        <th style="width:36px"><input type="checkbox" id="doc-select-all" onchange="toggleSelectAllDocs(this.checked)"></th>
                         <th>ID</th>
                         ${fieldList.map(k => `<th>${escapeHtml(k)}</th>`).join('')}
                         <th>向量预览</th>
@@ -2792,6 +2894,7 @@ function renderDocumentTable() {
                         const vec = doc.vector || doc.values || [];
                         return `
                             <tr id="doc-row-${i}">
+                                <td><input type="checkbox" class="doc-select" data-id="${escapeAttr(id)}" onchange="toggleDocSelection(this)" ${state.docSelection.has(String(id)) ? 'checked' : ''}></td>
                                 <td><strong>${escapeHtml(id)}</strong></td>
                                 ${fieldList.map(k => `<td>${escapeHtml(truncate(fields[k], 30))}</td>`).join('')}
                                 <td><span class="vector-preview">${escapeHtml(formatVector(vec))}</span></td>
@@ -2804,7 +2907,7 @@ function renderDocumentTable() {
                                 </td>
                             </tr>
                             <tr id="doc-detail-${i}" style="display:none">
-                                <td colspan="${fieldList.length + 3}">
+                                <td colspan="${fieldList.length + 4}">
                                     <div class="expandable-content">
                                         <div style="margin-bottom:8px;font-weight:600">完整向量:</div>
                                         <div class="json-view">${escapeHtml(JSON.stringify(vec))}</div>
@@ -2857,21 +2960,540 @@ function toggleDocDetail(index) {
     if (row) row.style.display = row.style.display === 'none' ? 'table-row' : 'none';
 }
 
+// ================================================================
+//  文档页：勾选 / 删除（先备份）
+// ================================================================
+function toggleDocSelection(checkbox) {
+    const id = checkbox.dataset.id;
+    if (!id) return;
+    if (checkbox.checked) state.docSelection.add(id);
+    else state.docSelection.delete(id);
+    updateDocSelectionUI();
+}
+
+function toggleSelectAllDocs(checked) {
+    state.docSelection = new Set();
+    if (checked) {
+        state.documents.forEach((doc, i) => {
+            const id = doc.id || doc.doc_id || `#${i}`;
+            if (id) state.docSelection.add(String(id));
+        });
+    }
+    document.querySelectorAll('.doc-select').forEach(cb => { cb.checked = checked; });
+    updateDocSelectionUI();
+}
+
+function updateDocSelectionUI() {
+    const count = state.docSelection.size;
+    const button = document.getElementById('doc-delete-selected');
+    if (button) {
+        button.disabled = count === 0;
+        button.textContent = `删除选中 (${count})`;
+    }
+    const selectAll = document.getElementById('doc-select-all');
+    if (selectAll) {
+        selectAll.checked = count > 0 && count === state.documents.length;
+        selectAll.indeterminate = count > 0 && count < state.documents.length;
+    }
+}
+
 async function deleteDoc(id) {
+    await deleteDocsWithBackup([String(id)]);
+}
+
+async function deleteSelectedDocs() {
+    const ids = Array.from(state.docSelection);
+    if (!ids.length) {
+        showToast('请先勾选要删除的文档', 'error');
+        return;
+    }
+    await deleteDocsWithBackup(ids);
+}
+
+async function deleteDocsWithBackup(ids) {
+    const label = ids.length === 1
+        ? `文档 <b>${escapeHtml(ids[0])}</b>`
+        : `选中的 <b>${ids.length}</b> 条文档`;
     const ok = await showConfirm({
         title: '删除文档',
-        message: `确定要删除文档 <b>${escapeHtml(id)}</b> 吗？<br><span class="confirm-warn">此操作不可恢复！</span>`,
-        confirmText: '删除'
+        message: `确定要删除${label}吗？<br><span class="confirm-warn">删除前会先把完整文档（id + vector + fields）备份到本机 backups/；删除后可在下方「删除备份」列表一键恢复。</span>`,
+        confirmText: '备份并删除'
     });
     if (!ok) return;
-    showLoading('删除中...');
+
+    showLoading('备份并删除中...');
     try {
-        await apiCall('DELETE', `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs`, { ids: [id] });
-        showToast(`文档 ${id} 已删除`, 'success');
+        const data = await apiCall(
+            'DELETE',
+            `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs`,
+            { ids }
+        );
+        let message = `已备份并删除 ${(data.deleted || []).length} 条文档`;
+        if (data.not_found && data.not_found.length) {
+            message += `，${data.not_found.length} 个 ID 未找到`;
+        }
+        showToast(message, 'success');
+        state.docSelection = new Set();
         // 沿用当前 TopK 与过滤条件刷新；随机采样本身会重新取中心，提示条已明确说明
         await loadDocuments();
+        await loadBackups();
     } catch (e) {
         showToast('删除失败: ' + e.message, 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+// ================================================================
+//  文档页：小批量导入（预览 -> 校验 -> 分批写入）
+// ================================================================
+function resetImportState() {
+    if (state.importTimer) {
+        clearTimeout(state.importTimer);
+        state.importTimer = null;
+    }
+    state.importSession = null;
+}
+
+function renderImportPanel() {
+    const previewEl = document.getElementById('import-preview');
+    const progressEl = document.getElementById('import-progress');
+    if (!previewEl || !progressEl) return;
+
+    const session = state.importSession;
+    if (!session || session.collection !== state.selectedCollection) {
+        previewEl.innerHTML = '';
+        progressEl.innerHTML = '';
+        return;
+    }
+
+    renderImportPreview();
+    if (session.progress) renderImportProgress(session.progress);
+    if (session.progress && session.progress.state === 'running') {
+        startImportPolling(session.token);
+    }
+}
+
+async function previewImportFile() {
+    const input = document.getElementById('import-file');
+    if (!input || !input.files || !input.files.length) {
+        showToast('请先选择 JSONL / CSV 文件', 'error');
+        return;
+    }
+    const file = input.files[0];
+    if (file.size > 20 * 1024 * 1024) {
+        showToast('文件超过 20MB 上限', 'error');
+        return;
+    }
+
+    const button = document.getElementById('import-preview-btn');
+    if (button) button.disabled = true;
+    showLoading('上传并解析文件...');
+    try {
+        const form = new FormData();
+        form.append('file', file);
+        let resp;
+        try {
+            resp = await fetch(
+                API_BASE + `/api/collections/${encodeURIComponent(state.selectedCollection)}/import/upload`,
+                { method: 'POST', headers: { 'X-DVM-Client': '1' }, body: form }
+            );
+        } catch (e) {
+            throw new Error('无法连接本地服务 (localhost:8899)，请确认 app.py 已启动');
+        }
+        const text = await resp.text();
+        let data;
+        try { data = JSON.parse(text); }
+        catch (e) { throw new Error('服务返回非 JSON 响应: ' + text.substring(0, 100)); }
+        if (!resp.ok) throw new Error(data.error || '上传失败');
+
+        resetImportState();
+        state.importSession = {
+            token: data.token,
+            collection: data.collection,
+            preview: data,
+            dryRun: null,
+            progress: null
+        };
+        renderImportPreview();
+    } catch (e) {
+        showToast('文件解析失败: ' + e.message, 'error');
+    } finally {
+        hideLoading();
+        if (button) button.disabled = false;
+    }
+}
+
+function renderImportPreview() {
+    const el = document.getElementById('import-preview');
+    if (!el) return;
+    const session = state.importSession;
+    if (!session) { el.innerHTML = ''; return; }
+
+    const preview = session.preview;
+    const columns = (preview.columns || []).filter(name => name !== 'id' && name !== 'vector');
+    const rows = preview.rows || [];
+    const dryRun = session.dryRun;
+
+    el.innerHTML = `
+        <div class="import-stat" style="margin-bottom:8px">
+            <span>文件：<strong>${escapeHtml(preview.filename)}</strong></span>
+            <span>格式：<strong>${preview.format === 'csv' ? 'CSV' : 'JSONL'}</strong></span>
+            <span>总行数：<strong>${preview.total_rows}</strong></span>
+            <span>预览：<strong>${preview.preview_count} / ${preview.total_rows}</strong></span>
+            <span>集合维度：<strong>${preview.dimension}</strong></span>
+            <span>批大小：<strong>${preview.batch_size}</strong></span>
+        </div>
+        <div class="table-wrap" style="max-height:320px;overflow:auto">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th style="width:64px">行号</th>
+                        <th>ID</th>
+                        <th>向量</th>
+                        ${columns.map(name => `<th>${escapeHtml(name)}</th>`).join('')}
+                    </tr>
+                </thead>
+                <tbody>
+                    ${rows.map(row => `
+                        <tr id="import-preview-row-${row.row}" class="import-preview-row">
+                            <td>${row.row}</td>
+                            <td>${escapeHtml(row.id === null ? '' : row.id)}</td>
+                            <td><span class="vector-preview">${row.vector_length === null
+                                ? '—'
+                                : `${row.vector_length} 维${row.vector_preview && row.vector_preview.length
+                                    ? ' · ' + escapeHtml(row.vector_preview.join(', '))
+                                    : ''}`}</span></td>
+                            ${columns.map(name => `<td>${escapeHtml(truncate(row.fields[name], 30))}</td>`).join('')}
+                        </tr>`).join('')}
+                </tbody>
+            </table>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <button class="btn btn-secondary btn-sm" onclick="runImportDryRun()">校验文件</button>
+            <button class="btn btn-primary btn-sm" id="import-commit-btn" onclick="startImportCommit()" ${dryRun && dryRun.valid > 0 ? '' : 'disabled'}>开始导入</button>
+            <span class="form-hint" style="margin:0">${dryRun
+                ? `校验通过 ${dryRun.valid} 行，未通过 ${dryRun.invalid} 行`
+                : '先校验文件，再开始导入'}</span>
+        </div>
+        <div id="import-dry-run"></div>
+    `;
+    renderImportDryRun();
+}
+
+function renderImportDryRun() {
+    const el = document.getElementById('import-dry-run');
+    if (!el) return;
+    const session = state.importSession;
+    const dryRun = session && session.dryRun;
+    if (!dryRun) { el.innerHTML = ''; return; }
+
+    const errors = dryRun.errors || [];
+    el.innerHTML = `
+        <div class="sample-notice ${dryRun.invalid ? '' : 'info'}" style="margin-top:12px">
+            <span style="flex:none">${dryRun.invalid ? '⚠' : '✓'}</span>
+            <div>
+                <strong>校验完成：通过 ${dryRun.valid} 行，未通过 ${dryRun.invalid} 行。</strong>
+                <div style="margin-top:4px">行号对应文件里的数据行；点击行号可在上方预览中定位（预览只含前 ${session.preview.preview_limit} 行）。</div>
+                ${dryRun.truncated ? '<div style="margin-top:4px">错误条目较多，这里只展示前一部分；完整失败行可在导入完成后下载。</div>' : ''}
+            </div>
+        </div>
+        ${errors.length ? `<div class="import-error-list">${errors.map(error => `
+            <div class="import-error-item" onclick="highlightImportRow(${error.row})">
+                <span class="import-error-row">第 ${error.row} 行</span>
+                <span>${escapeHtml(error.message || '')}</span>
+            </div>`).join('')}</div>` : ''}
+    `;
+}
+
+async function runImportDryRun() {
+    const session = state.importSession;
+    if (!session) return;
+
+    showLoading('校验文件中...');
+    try {
+        const dryRun = await apiCall('POST', `/api/imports/${session.token}/dry-run`, {});
+        session.dryRun = dryRun;
+        renderImportPreview();
+        showToast(
+            `校验完成：通过 ${dryRun.valid} 行，未通过 ${dryRun.invalid} 行`,
+            dryRun.invalid ? 'info' : 'success'
+        );
+    } catch (e) {
+        showToast('校验失败: ' + e.message, 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+async function startImportCommit() {
+    const session = state.importSession;
+    if (!session) return;
+    if (!session.dryRun) {
+        showToast('请先校验文件', 'error');
+        return;
+    }
+
+    const modeSelect = document.getElementById('import-mode');
+    const mode = modeSelect ? modeSelect.value : 'insert';
+    const valid = session.dryRun.valid || 0;
+    const invalid = session.dryRun.invalid || 0;
+    const ok = await showConfirm({
+        title: '开始导入',
+        message: `将向集合 <b>${escapeHtml(state.selectedCollection)}</b> 写入 ${valid} 行${invalid
+            ? `，另有 ${invalid} 行未通过校验，会跳过并记为失败`
+            : ''}。<br><span class="confirm-warn">写入语义：${mode === 'upsert'
+                ? 'upsert（重复 ID 覆盖已有文档）'
+                : 'insert（重复 ID 报错，不覆盖）'}。</span>`,
+        confirmText: '开始导入',
+        danger: false,
+        icon: '↑'
+    });
+    if (!ok) return;
+
+    try {
+        const resp = await apiCall('POST', `/api/imports/${session.token}/commit`, { mode });
+        session.progress = {
+            state: resp.state,
+            total: resp.total,
+            processed: 0,
+            submitted: 0,
+            failed: 0,
+            batches_total: resp.batches_total,
+            batches_done: 0,
+            batch_size: resp.batch_size,
+            mode: resp.mode
+        };
+        renderImportProgress(session.progress);
+        if (resp.state === 'running') startImportPolling(session.token);
+        else await pollImportProgress(session.token);
+    } catch (e) {
+        showToast('导入失败: ' + e.message, 'error');
+    }
+}
+
+function startImportPolling(token) {
+    if (state.importTimer) clearTimeout(state.importTimer);
+    state.importTimer = setTimeout(() => pollImportProgress(token), 400);
+}
+
+async function pollImportProgress(token) {
+    try {
+        const progress = await apiCall('GET', `/api/imports/${token}/progress`);
+        if (!state.importSession || state.importSession.token !== token) return;
+        state.importSession.progress = progress;
+        renderImportProgress(progress);
+        if (progress.state === 'running') {
+            startImportPolling(token);
+        } else {
+            state.importTimer = null;
+            await finishImportRefresh();
+        }
+    } catch (e) {
+        state.importTimer = null;
+        showToast('进度查询失败: ' + e.message, 'error');
+    }
+}
+
+async function finishImportRefresh() {
+    const progress = state.importSession && state.importSession.progress;
+    if (progress && progress.state === 'done' && (progress.submitted || 0) > 0) {
+        await loadDocuments();
+    }
+    await loadBackups();
+}
+
+function renderImportProgress(progress) {
+    const el = document.getElementById('import-progress');
+    if (!el) return;
+    if (!progress) { el.innerHTML = ''; return; }
+
+    const total = progress.total || 0;
+    const processed = progress.processed || 0;
+    const percent = total ? Math.min(100, Math.round(processed / total * 100)) : 0;
+    const running = progress.state === 'running';
+    const verify = progress.verify;
+    const failed = progress.failed || 0;
+
+    let verifyHtml = '';
+    if (progress.state === 'done' && verify) {
+        if (verify.error) {
+            verifyHtml = `
+                <div class="sample-notice" style="margin-top:10px">
+                    <span style="flex:none">⚠</span>
+                    <div>
+                        <strong>回读确认失败，不能把本次导入视为已核对成功。</strong>
+                        <div style="margin-top:4px">${escapeHtml(verify.error)}</div>
+                    </div>
+                </div>`;
+        } else {
+            const missing = (verify.missing || []).length;
+            verifyHtml = `
+                <div class="sample-notice ${missing ? '' : 'info'}" style="margin-top:10px">
+                    <span style="flex:none">${missing ? '⚠' : 'ℹ'}</span>
+                    <div>
+                        <strong>按 ID 抽 ${verify.requested.length} 条回读：确认 ${verify.confirmed} 条${missing ? `，未读到 ${missing} 条` : ''}。</strong>
+                        <div style="margin-top:4px">回读只代表抽样确认，不等同于逐条核对。</div>
+                    </div>
+                </div>`;
+        }
+    }
+
+    el.innerHTML = `
+        <div class="import-progress-track"><div class="import-progress-bar" style="width:${percent}%"></div></div>
+        <div class="import-stat">
+            <span>状态：<strong>${running ? '写入中' : (progress.state === 'error' ? '中断' : '已完成')}</strong></span>
+            <span>已处理：<strong>${processed} / ${total}</strong></span>
+            <span>提交：<strong>${progress.submitted || 0}</strong></span>
+            <span>确认：<strong>${verify && verify.confirmed !== null && verify.confirmed !== undefined ? verify.confirmed : '—'}</strong></span>
+            <span>失败：<strong>${failed}</strong></span>
+            <span>批次：<strong>${progress.batches_done || 0} / ${progress.batches_total || 0}</strong></span>
+        </div>
+        ${verifyHtml}
+        ${progress.errors && progress.errors.length ? `<div class="import-error-list">${progress.errors.map(error => `
+            <div class="import-error-item" ${error.row ? `onclick="highlightImportRow(${error.row})"` : ''}>
+                <span class="import-error-row">${error.row ? `第 ${error.row} 行` : '—'}</span>
+                <span>${escapeHtml(error.message || '')}</span>
+            </div>`).join('')}</div>` : ''}
+        ${progress.state === 'done' && failed
+            ? `<div style="margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                   <button class="btn btn-secondary btn-sm" onclick="downloadFailedRows()">下载失败行 JSONL</button>
+                   <span class="form-hint" style="margin:0">文件可直接重新上传做重试</span>
+               </div>`
+            : ''}
+        ${progress.state === 'error'
+            ? `<div class="sample-notice" style="margin-top:10px"><span style="flex:none">⚠</span><div><strong>导入中断</strong><div>${escapeHtml(progress.error || '未知错误')}</div></div></div>`
+            : ''}
+    `;
+}
+
+function highlightImportRow(rowNumber) {
+    const row = document.getElementById(`import-preview-row-${rowNumber}`);
+    if (!row) {
+        showToast(`第 ${rowNumber} 行不在前 50 行预览中`, 'info');
+        return;
+    }
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    row.classList.add('flash');
+    setTimeout(() => row.classList.remove('flash'), 1200);
+}
+
+async function downloadFailedRows() {
+    const session = state.importSession;
+    if (!session) return;
+    try {
+        const resp = await fetch(
+            API_BASE + `/api/imports/${session.token}/failed`,
+            { headers: { 'X-DVM-Client': '1' } }
+        );
+        if (!resp.ok) {
+            let message = '下载失败';
+            try { const err = await resp.json(); message = err.error || message; } catch (e) { /* 非 JSON 响应 */ }
+            throw new Error(message);
+        }
+        const blob = await resp.blob();
+        const disposition = resp.headers.get('Content-Disposition') || '';
+        const match = /filename="?([^\";]+)"?/.exec(disposition);
+        const filename = match ? match[1] : `${state.selectedCollection}-failed.jsonl`;
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+    } catch (e) {
+        showToast('下载失败行失败: ' + e.message, 'error');
+    }
+}
+
+// ================================================================
+//  文档页：删除备份列表与恢复
+// ================================================================
+async function loadBackups() {
+    const el = document.getElementById('backup-content');
+    if (!el) return;
+    try {
+        const data = await apiCall(
+            'GET',
+            `/api/backups?collection=${encodeURIComponent(state.selectedCollection)}`
+        );
+        state.backups = data.backups || [];
+        renderBackups(data.directory);
+    } catch (e) {
+        const target = document.getElementById('backup-content');
+        if (target) {
+            target.innerHTML = `<div class="backup-empty">加载备份列表失败：${escapeHtml(e.message)}</div>`;
+        }
+    }
+}
+
+function formatBackupTime(value) {
+    if (!value) return '—';
+    return String(value).replace('T', ' ').replace(/([+-]\d\d:\d\d|Z)$/, '');
+}
+
+function renderBackups(directory) {
+    const el = document.getElementById('backup-content');
+    if (!el) return;
+    const items = state.backups || [];
+    if (!items.length) {
+        el.innerHTML = '<div class="backup-empty">本机还没有当前集合的删除备份。</div>';
+        return;
+    }
+
+    el.innerHTML = `
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr><th>备份文件</th><th>集合</th><th>条数</th><th>时间</th><th>操作</th></tr>
+                </thead>
+                <tbody>
+                    ${items.map(item => `
+                        <tr>
+                            <td><code>${escapeHtml(item.filename)}</code></td>
+                            <td>${escapeHtml(item.collection || '—')}</td>
+                            <td>${item.count === null || item.count === undefined ? '—' : item.count}</td>
+                            <td>${escapeHtml(formatBackupTime(item.created_at))}</td>
+                            <td>
+                                <div class="backup-actions">
+                                    <button class="btn btn-secondary btn-sm" onclick="restoreBackup('${escapeAttr(item.filename)}')">恢复为插入</button>
+                                </div>
+                            </td>
+                        </tr>`).join('')}
+                </tbody>
+            </table>
+        </div>
+        <div class="form-hint" style="margin-top:8px">备份目录：<code>${escapeHtml(directory || '')}</code> · 恢复使用 insert 语义，重复 ID 会报错，原备份文件保留。</div>
+    `;
+}
+
+async function restoreBackup(filename) {
+    const item = (state.backups || []).find(backup => backup.filename === filename);
+    const ok = await showConfirm({
+        title: '恢复备份',
+        message: `将备份 <b>${escapeHtml(filename)}</b>${item ? `（${item.count} 条）` : ''} 按原样插入集合 <b>${escapeHtml(state.selectedCollection)}</b>。<br><span class="confirm-warn">恢复为插入：如果文档 ID 已存在会写入失败，不会覆盖。</span>`,
+        confirmText: '恢复为插入',
+        danger: false,
+        icon: '↺'
+    });
+    if (!ok) return;
+
+    showLoading('恢复备份中...');
+    try {
+        const data = await apiCall(
+            'POST',
+            `/api/backups/${encodeURIComponent(filename)}/restore`,
+            { collection: state.selectedCollection }
+        );
+        let message = data.message || `恢复完成：提交 ${data.submitted} 条`;
+        if (data.failed) message += `，失败 ${data.failed} 条`;
+        showToast(message, data.failed ? 'info' : 'success');
+        await loadDocuments();
+        await loadBackups();
+    } catch (e) {
+        showToast('恢复失败: ' + e.message, 'error');
     } finally {
         hideLoading();
     }
