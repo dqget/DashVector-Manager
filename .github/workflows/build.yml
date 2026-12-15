@@ -6,7 +6,24 @@ on:
   workflow_dispatch:   # 支持手动触发
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt pytest==9.1.1
+
+      - name: Run tests
+        run: python -m pytest -q
+
   build:
+    needs: test
     strategy:
       fail-fast: false
       matrix:
@@ -15,7 +32,7 @@ jobs:
             name: DashVector-Manager-Windows-x64
             sep: ';'
             icon: assets/icon.ico
-          - os: macos-14          # Apple Silicon (arm64)；要 Intel 版改用 macos-13
+          - os: macos-latest      # Apple Silicon (arm64)
             name: DashVector-Manager-macOS-arm64
             sep: ':'
             icon: assets/icon.icns
@@ -73,6 +90,12 @@ jobs:
         with:
           merge-multiple: true
           path: dist
+      # 生成自动更新用的校验清单（客户端下载后必须校验 sha256）
+      - name: Generate SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*

@@ -108,10 +108,10 @@ window.DVMSettings = (function () {
             return resp.json();
         };
         return {
-            get: url => fetch(url).then(handle),
+            get: url => fetch(url, { headers: { 'X-DVM-Client': '1' } }).then(handle),
             post: (url, body) => fetch(url, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'X-DVM-Client': '1' },
                 body: JSON.stringify(body || {}),
             }).then(handle),
         };

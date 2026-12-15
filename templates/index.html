@@ -390,6 +390,17 @@
         .tag-orange { background: var(--primary-light); color: var(--primary); }
         .tag-gray { background: var(--border-light); color: var(--text-muted); }
 
+        /* ---- 采样说明提示条 ---- */
+        .sample-notice {
+            display: flex; align-items: flex-start; gap: 8px;
+            padding: 10px 12px; margin-bottom: 12px;
+            border: 1px solid var(--warning);
+            border-radius: var(--radius);
+            background: var(--warning-light); color: var(--warning);
+            font-size: 12px; line-height: 1.6;
+        }
+        .sample-notice strong { font-weight: 600; }
+
         /* ---- 模态框 ---- */
         .modal-overlay {
             position: fixed; inset: 0; background: rgba(0,0,0,0.4);
@@ -608,6 +619,60 @@
         }
         .header-icon-btn:hover { background: var(--primary-light); color: var(--primary); }
         .header-icon-btn:active { transform: scale(0.92); }
+
+        /* ---- 过滤表达式构造器 ---- */
+        .filter-builder { display: flex; flex-direction: column; gap: 10px; }
+        .filter-builder-bar {
+            display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+        }
+        .filter-bar-label { font-size: 12px; color: var(--text-secondary); }
+        .filter-logic-select { width: auto; padding: 6px 10px; font-size: 12px; }
+        .filter-rows { display: flex; flex-direction: column; gap: 8px; }
+        .filter-row {
+            display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+        }
+        .filter-row .filter-field { flex: 1 1 130px; min-width: 0; }
+        .filter-row .filter-operator { flex: 0 1 110px; min-width: 0; }
+        .filter-row .filter-type { flex: 0 1 108px; min-width: 0; }
+        .filter-row .filter-value { flex: 1 1 140px; min-width: 0; }
+        .filter-row .filter-remove-btn { flex: 0 0 auto; }
+        .filter-row .form-input, .filter-row .form-select {
+            padding: 6px 10px; font-size: 12px;
+        }
+        .filter-preview { margin-top: 2px; }
+        .filter-preview-head {
+            display: flex; align-items: center; justify-content: space-between;
+            gap: 8px; margin-bottom: 6px;
+            font-size: 12px; color: var(--text-secondary);
+        }
+        .filter-expression {
+            min-height: 36px; padding: 10px 12px;
+            border-radius: var(--radius-sm);
+            background: #1e1e2e; color: #a6e3a1;
+            font-family: var(--mono); font-size: 12px; line-height: 1.6;
+            word-break: break-all;
+        }
+        .filter-expression.placeholder { color: #6c7086; }
+        .filter-error {
+            display: none; margin-top: 6px;
+            font-size: 12px; color: var(--error);
+        }
+        .filter-actions {
+            display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+        }
+        .filter-builder-details { margin-top: 8px; }
+        .filter-builder-details summary {
+            cursor: pointer; font-size: 12px; color: var(--secondary);
+            user-select: none;
+        }
+        .filter-active {
+            margin-bottom: 12px; font-size: 12px; color: var(--text-secondary);
+        }
+        .filter-active code {
+            font-family: var(--mono); color: var(--primary);
+            background: var(--primary-light); padding: 2px 6px;
+            border-radius: 4px; word-break: break-all;
+        }
     </style>
     <script>
         // 设置组件资源基址：Flask 场景（8899 端口）同源加载；
@@ -830,6 +895,11 @@ const state = {
     currentTab: 'overview',
     documents: [],
     documentDimension: 128,
+    documentSampled: false,      // 文档列表是否为随机采样结果（非全量）
+    documentSampleNote: '',      // 后端返回的采样说明文案
+    documentsFilter: '',      // 文档浏览页已应用的过滤表达式
+    filterBuilders: {},       // 过滤构造器状态（docs / search）
+    filterFieldOptions: {},   // 各构造器的字段名候选
     searchResults: [],
     charts: {}
 };
@@ -844,7 +914,8 @@ const API_BASE = (location.origin.startsWith('http://localhost:8899') || locatio
     : 'http://localhost:8899';
 
 async function apiCall(method, url, body) {
-    const opts = { method, headers: { 'Content-Type': 'application/json' } };
+    // X-DVM-Client 让状态变更接口能识别本地客户端：跨站请求需要预检，CORS 只放行本地来源
+    const opts = { method, headers: { 'Content-Type': 'application/json', 'X-DVM-Client': '1' } };
     if (body) opts.body = JSON.stringify(body);
     let resp;
     try {
@@ -888,7 +959,8 @@ function showModal(id) { document.getElementById(id).classList.add('show'); }
 function hideModal(id) { document.getElementById(id).classList.remove('show'); }
 
 // 通用二次确认弹窗（Promise 化，替代原生 confirm）
-// Esc 取消；回车/空格跟随焦点按钮的原生行为——危险操作默认聚焦"取消"，避免回车误确认
+// Esc / 点击遮罩 = null（仅关闭，不表达"取消操作"）；回车/空格跟随焦点按钮的原生行为
+// ——危险操作默认聚焦"取消"，避免回车误确认
 function showConfirm({ title = '确认操作', message = '', confirmText = '确认', cancelText = '取消', danger = true, icon = '⚠' } = {}) {
     return new Promise(resolve => {
         const modal = document.getElementById('confirm-modal');
@@ -911,11 +983,11 @@ function showConfirm({ title = '确认操作', message = '', confirmText = '确�
             resolve(result);
         };
         const onKey = e => {
-            if (e.key === 'Escape') cleanup(false);
+            if (e.key === 'Escape') cleanup(null);
         };
         okBtn.onclick = () => cleanup(true);
         cancelBtn.onclick = () => cleanup(false);
-        modal.onclick = e => { if (e.target === modal) cleanup(false); };
+        modal.onclick = e => { if (e.target === modal) cleanup(null); };
         document.addEventListener('keydown', onKey);
         (danger ? cancelBtn : okBtn).focus();
     });
@@ -926,6 +998,17 @@ function escapeHtml(str) {
     const div = document.createElement('div');
     div.textContent = String(str);
     return div.innerHTML;
+}
+
+// 属性值转义：textContent 不会转义引号，拼接到 value="..." 时需单独处理
+function escapeAttr(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
 }
 
 function formatJson(obj) {
@@ -998,15 +1081,18 @@ async function promptUpdateFlow(data, manual = false) {
 
     const canAuto = !!data.can_auto_update;
     const notes = escapeHtml(data.release_notes || '').trim();
+    // 版本号来自远端 tag，进入 innerHTML 前统一转义
+    const latest = escapeHtml(data.latest_version || '');
+    const current = escapeHtml(data.current_version || '');
     const message =
         (notes ? `<div class="update-notes">${notes}</div>` : '') +
-        `当前 v${data.current_version} → 最新 v${data.latest_version}。` +
+        `当前 v${current} → 最新 v${latest}。` +
         `<div class="update-hint">${canAuto
             ? '点击"立即更新"将自动下载并替换安装包，完成后自动重启应用。'
             : '点击"前往下载"打开 Release 页面，下载新版本后替换安装。'}</div>`;
 
     const ok = await showConfirm({
-        title: `发现新版本：v${data.latest_version}`,
+        title: `发现新版本：v${latest}`,
         message,
         confirmText: canAuto ? '立即更新' : '前往下载',
         cancelText: '忽略该版本',
@@ -1022,7 +1108,8 @@ async function promptUpdateFlow(data, manual = false) {
             apiCall('POST', '/api/open_url', { url: data.release_url })
                 .catch(e => showToast(e.message, 'error'));
         }
-    } else {
+    } else if (ok === false) {
+        // 只有点"忽略该版本"才写忽略标记；Esc / 点遮罩（null）仅关闭弹窗
         localStorage.setItem(ignoreUpdateKey(data.latest_version), '1');
         if (manual) showToast(`已忽略 v${data.latest_version}，可在设置的「关于」页重新检查`, 'info');
     }
@@ -1042,15 +1129,18 @@ async function performAutoUpdate(data) {
 
         // 轮询下载进度（最长等待 15 分钟）
         const deadline = Date.now() + 15 * 60 * 1000;
+        let downloaded = false;
         while (Date.now() < deadline) {
             await new Promise(r => setTimeout(r, 400));
             const p = await apiCall('GET', '/api/download_progress');
             if (p.status === 'error') throw new Error(p.error || '下载失败');
-            if (p.status === 'downloaded') break;
+            if (p.status === 'downloaded') { downloaded = true; break; }
             const pct = p.progress >= 0 ? Math.round(p.progress) : 0;
             bar.style.width = pct + '%';
             text.textContent = p.progress >= 0 ? `正在下载安装包 ${pct}%` : '正在下载安装包...';
         }
+        // 超时不一定代表下载完成，必须确认状态后才能替换安装包
+        if (!downloaded) throw new Error('下载超时，请重试');
 
         bar.style.width = '100%';
         text.textContent = '下载完成，正在替换安装包...';
@@ -1730,6 +1820,12 @@ function selectFirstCollection() {
 }
 
 async function selectCollection(name) {
+    if (state.selectedCollection !== name) {
+        // 切换集合后清理上一个集合的过滤条件与字段候选
+        state.documentsFilter = '';
+        state.filterBuilders = {};
+        state.filterFieldOptions = {};
+    }
     state.selectedCollection = name;
     renderCollectionItems();
     showLoading('加载集合信息...');
@@ -1862,10 +1958,303 @@ function renderOverview() {
 }
 
 // ================================================================
+//  过滤表达式构造器（文档浏览 / 向量搜索共用）
+// ================================================================
+const FILTER_OPERATOR_OPTIONS = [
+    ['=', '等于 ='],
+    ['!=', '不等于 !='],
+    ['>', '大于 >'],
+    ['>=', '大于等于 >='],
+    ['<', '小于 <'],
+    ['<=', '小于等于 <='],
+    ['in', '包含 in'],
+    ['not in', '不包含 not in'],
+    ['like', '前缀匹配 like']
+];
+
+const FILTER_VALUE_TYPE_OPTIONS = [
+    ['string', '字符串'],
+    ['number', '数字'],
+    ['boolean', '布尔'],
+    ['string_list', '字符串列表'],
+    ['number_list', '数字列表']
+];
+
+function newFilterCondition() {
+    return { field: '', operator: '=', value_type: 'string', value: '' };
+}
+
+function getFilterBuilder(scope) {
+    if (!state.filterBuilders[scope]) {
+        state.filterBuilders[scope] = {
+            logic: 'and',
+            conditions: [newFilterCondition()],
+            expression: '',
+            error: '',
+            timer: null,
+            requestId: 0
+        };
+    }
+    return state.filterBuilders[scope];
+}
+
+function filterValuePlaceholder(condition) {
+    if (condition.value_type === 'string_list') return '值1, 值2（英文逗号分隔）';
+    if (condition.value_type === 'number_list') return '10, 20';
+    if (condition.value_type === 'boolean') return 'true / false';
+    if (condition.value_type === 'number') return '如 18';
+    if (condition.operator === 'like') return '如 li%';
+    return '如 lisi';
+}
+
+function renderFilterBuilder(scope) {
+    const container = document.getElementById(`filter-builder-${scope}`);
+    if (!container) return;
+    const fb = getFilterBuilder(scope);
+
+    container.innerHTML = `
+        <div class="filter-builder">
+            <div class="filter-builder-bar">
+                <span class="filter-bar-label">条件之间</span>
+                <select class="form-select filter-logic-select" onchange="setFilterLogic('${scope}', this.value)">
+                    <option value="and" ${fb.logic === 'and' ? 'selected' : ''}>同时满足（and）</option>
+                    <option value="or" ${fb.logic === 'or' ? 'selected' : ''}>满足任一（or）</option>
+                </select>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="addFilterCondition('${scope}')">＋ 添加条件</button>
+                <button type="button" class="btn btn-ghost btn-sm" onclick="clearFilterBuilder('${scope}')">清空</button>
+            </div>
+            <div class="filter-rows">
+                ${fb.conditions.map((c, i) => renderFilterRow(scope, c, i)).join('')}
+            </div>
+            <datalist id="filter-fields-${scope}"></datalist>
+            <div class="filter-preview">
+                <div class="filter-preview-head">
+                    <span>表达式预览</span>
+                    <span class="form-hint" style="margin:0">字段、运算符和值填写后自动生成</span>
+                </div>
+                <div class="filter-expression ${fb.expression ? '' : 'placeholder'}"
+                     id="filter-expression-${scope}">${fb.expression ? escapeHtml(fb.expression) : '尚未生成表达式'}</div>
+                <div class="filter-error" id="filter-error-${scope}"
+                     style="display:${fb.error ? 'block' : 'none'}">${escapeHtml(fb.error)}</div>
+            </div>
+            <div class="filter-actions">
+                <button type="button" class="btn btn-primary btn-sm"
+                        onclick="applyFilterBuilder('${scope}')">${scope === 'docs' ? '应用过滤并刷新' : '填入过滤条件'}</button>
+                <span class="form-hint" style="margin:0">${scope === 'docs'
+                    ? '应用后按该表达式重新加载文档列表'
+                    : '会把表达式写入上方「过滤条件」输入框'}</span>
+            </div>
+        </div>`;
+
+    populateFilterFieldOptions(scope);
+}
+
+function renderFilterRow(scope, condition, index) {
+    const operatorOptions = FILTER_OPERATOR_OPTIONS.map(([value, label]) =>
+        `<option value="${escapeAttr(value)}" ${condition.operator === value ? 'selected' : ''}>${label}</option>`
+    ).join('');
+    const valueTypeOptions = FILTER_VALUE_TYPE_OPTIONS.map(([value, label]) =>
+        `<option value="${escapeAttr(value)}" ${condition.value_type === value ? 'selected' : ''}>${label}</option>`
+    ).join('');
+
+    return `
+        <div class="filter-row">
+            <input type="text" class="form-input filter-field" list="filter-fields-${scope}"
+                   value="${escapeAttr(condition.field)}" placeholder="字段名（如 age）"
+                   oninput="updateFilterCondition('${scope}', ${index}, 'field', this.value)">
+            <select class="form-select filter-operator"
+                    onchange="updateFilterCondition('${scope}', ${index}, 'operator', this.value)">
+                ${operatorOptions}
+            </select>
+            <select class="form-select filter-type" id="filter-type-${scope}-${index}"
+                    onchange="updateFilterCondition('${scope}', ${index}, 'value_type', this.value)">
+                ${valueTypeOptions}
+            </select>
+            <input type="text" class="form-input filter-value"
+                   value="${escapeAttr(condition.value)}"
+                   placeholder="${escapeAttr(filterValuePlaceholder(condition))}"
+                   oninput="updateFilterCondition('${scope}', ${index}, 'value', this.value)">
+            <button type="button" class="icon-btn danger filter-remove-btn" title="删除该条件"
+                    onclick="removeFilterCondition('${scope}', ${index})">✕</button>
+        </div>`;
+}
+
+function updateFilterCondition(scope, index, key, value) {
+    const fb = getFilterBuilder(scope);
+    const condition = fb.conditions[index];
+    if (!condition) return;
+
+    condition[key] = value;
+
+    // in / not in 需要列表值，切换运算符时自动调整值类型
+    if (key === 'operator') {
+        const isListOperator = value === 'in' || value === 'not in';
+        if (isListOperator && !String(condition.value_type).endsWith('_list')) {
+            condition.value_type = 'string_list';
+        } else if (!isListOperator && String(condition.value_type).endsWith('_list')) {
+            condition.value_type = 'string';
+        }
+        const typeSelect = document.getElementById(`filter-type-${scope}-${index}`);
+        if (typeSelect) typeSelect.value = condition.value_type;
+    }
+
+    scheduleFilterPreview(scope);
+}
+
+function setFilterLogic(scope, logic) {
+    getFilterBuilder(scope).logic = logic;
+    scheduleFilterPreview(scope);
+}
+
+function addFilterCondition(scope) {
+    const fb = getFilterBuilder(scope);
+    fb.conditions.push(newFilterCondition());
+    renderFilterBuilder(scope);
+    scheduleFilterPreview(scope);
+}
+
+function removeFilterCondition(scope, index) {
+    const fb = getFilterBuilder(scope);
+    if (fb.conditions.length <= 1) {
+        fb.conditions = [newFilterCondition()];
+    } else {
+        fb.conditions.splice(index, 1);
+    }
+    renderFilterBuilder(scope);
+    scheduleFilterPreview(scope);
+}
+
+function clearFilterBuilder(scope) {
+    const fb = getFilterBuilder(scope);
+    clearTimeout(fb.timer);
+    fb.timer = null;
+    fb.requestId += 1;
+    fb.conditions = [newFilterCondition()];
+    fb.expression = '';
+    fb.error = '';
+    renderFilterBuilder(scope);
+    updateFilterPreviewUI(scope);
+}
+
+function collectFilterConditions(scope) {
+    return getFilterBuilder(scope).conditions
+        .map(c => ({
+            field: c.field.trim(),
+            operator: c.operator,
+            value_type: c.value_type,
+            value: c.value
+        }))
+        // 完全空白的行不参与拼接，避免一打开页面就报错
+        .filter(c => c.field !== '' || String(c.value ?? '').trim() !== '');
+}
+
+function scheduleFilterPreview(scope) {
+    const fb = getFilterBuilder(scope);
+    clearTimeout(fb.timer);
+    fb.timer = setTimeout(() => buildFilterPreview(scope), 200);
+}
+
+async function buildFilterPreview(scope) {
+    const fb = getFilterBuilder(scope);
+    clearTimeout(fb.timer);
+    fb.timer = null;
+
+    const requestId = ++fb.requestId;
+    try {
+        const data = await apiCall('POST', '/api/filter/build', {
+            conditions: collectFilterConditions(scope),
+            logic: fb.logic
+        });
+        if (requestId !== fb.requestId) return;
+        fb.expression = data.expression || '';
+        fb.error = '';
+    } catch (e) {
+        if (requestId !== fb.requestId) return;
+        fb.expression = '';
+        fb.error = e.message;
+    }
+    updateFilterPreviewUI(scope);
+}
+
+function updateFilterPreviewUI(scope) {
+    const fb = getFilterBuilder(scope);
+    const expressionEl = document.getElementById(`filter-expression-${scope}`);
+    const errorEl = document.getElementById(`filter-error-${scope}`);
+    if (expressionEl) {
+        expressionEl.textContent = fb.expression || '尚未生成表达式';
+        expressionEl.classList.toggle('placeholder', !fb.expression);
+    }
+    if (errorEl) {
+        errorEl.textContent = fb.error;
+        errorEl.style.display = fb.error ? 'block' : 'none';
+    }
+}
+
+async function applyFilterBuilder(scope) {
+    const fb = getFilterBuilder(scope);
+    await buildFilterPreview(scope);
+    if (fb.error) {
+        showToast(fb.error, 'error');
+        return;
+    }
+
+    if (scope === 'docs') {
+        state.documentsFilter = fb.expression;
+        showToast(fb.expression ? '过滤条件已应用' : '已清空过滤条件', 'success');
+        await loadDocuments();
+    } else {
+        const input = document.getElementById('search-filter');
+        if (input) input.value = fb.expression;
+        showToast(fb.expression ? '表达式已填入过滤条件' : '已清空过滤条件', 'success');
+    }
+}
+
+function setFilterFieldOptions(scope, keys) {
+    state.filterFieldOptions[scope] = Array.from(new Set(
+        (keys || []).filter(k => typeof k === 'string' && k)
+    ));
+    populateFilterFieldOptions(scope);
+}
+
+function populateFilterFieldOptions(scope) {
+    const datalist = document.getElementById(`filter-fields-${scope}`);
+    if (!datalist) return;
+    datalist.innerHTML = (state.filterFieldOptions[scope] || [])
+        .map(k => `<option value="${escapeAttr(k)}"></option>`)
+        .join('');
+}
+
+function collectKnownFields(docs) {
+    const keys = [];
+    (docs || []).forEach(doc => {
+        const fields = doc && (doc.fields || doc.metadata);
+        if (fields && typeof fields === 'object') keys.push(...Object.keys(fields));
+    });
+    return keys;
+}
+
+function searchFieldKeys() {
+    return Array.from(new Set([
+        ...(state.filterFieldOptions.search || []),
+        ...collectKnownFields(state.documents),
+        ...collectKnownFields(state.searchResults)
+    ]));
+}
+
+// ================================================================
 //  文档浏览页
 // ================================================================
 async function renderDocuments() {
     document.getElementById('tab-content').innerHTML = `
+        <div class="card">
+            <div class="card-header">
+                <span class="card-title">过滤条件构造器</span>
+                <span class="form-hint" style="margin:0">可选，留空表示浏览全部文档</span>
+            </div>
+            <div class="card-body">
+                <div id="filter-builder-docs"></div>
+            </div>
+        </div>
         <div class="card">
             <div class="card-header">
                 <span class="card-title">文档列表 — ${escapeHtml(state.selectedCollection)}</span>
@@ -1885,6 +2274,7 @@ async function renderDocuments() {
             </div>
         </div>
     `;
+    renderFilterBuilder('docs');
     await loadDocuments();
 }
 
@@ -1894,12 +2284,16 @@ async function loadDocuments() {
     const content = document.getElementById('doc-content');
     if (!content) return;
 
+    const filterExpr = (state.documentsFilter || '').trim();
     content.innerHTML = '<div style="text-align:center;padding:40px"><div class="spinner" style="margin:0 auto"></div><p style="margin-top:12px;color:var(--text-muted)">加载文档中...</p></div>';
 
     try {
-        const data = await apiCall('GET', `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs?topk=${topk}`);
+        const query = `topk=${topk}${filterExpr ? `&filter=${encodeURIComponent(filterExpr)}` : ''}`;
+        const data = await apiCall('GET', `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs?${query}`);
         state.documents = data.docs || [];
         state.documentDimension = data.dimension || 128;
+        state.documentSampled = !!data.sampled;
+        state.documentSampleNote = data.sample_note || '';
         renderDocumentTable();
     } catch (e) {
         content.innerHTML = `<div class="empty-state"><div class="empty-state-icon">⚠</div><div class="empty-state-title">加载失败</div><div class="empty-state-desc">${escapeHtml(e.message)}</div></div>`;
@@ -1922,11 +2316,25 @@ function renderDocumentTable() {
         if (typeof fields === 'object') Object.keys(fields).forEach(k => fieldKeys.add(k));
     });
     const fieldList = Array.from(fieldKeys).slice(0, 6);
+    setFilterFieldOptions('docs', Array.from(fieldKeys));
 
+    const filterExpr = (state.documentsFilter || '').trim();
     content.innerHTML = `
+        ${state.documentSampled ? `
+        <div class="sample-notice">
+            <span style="flex:none">⚠</span>
+            <div>
+                <strong>随机采样结果，非全量列表。</strong>
+                <div style="margin-top:4px">${escapeHtml(state.documentSampleNote)}</div>
+                <div style="margin-top:4px">如需查看具体文档，请改用「向量搜索」按 ID / 向量精确查询。</div>
+            </div>
+        </div>` : ''}
         <p style="margin-bottom:12px;font-size:13px;color:var(--text-secondary)">
-            共 <strong>${state.documents.length}</strong> 条文档，向量维度: ${state.documentDimension}
+            ${state.documentSampled
+                ? `本次采样 <strong>${state.documents.length}</strong> 条文档（非全量）`
+                : `共 <strong>${state.documents.length}</strong> 条文档`}，向量维度: ${state.documentDimension}
         </p>
+        ${filterExpr ? `<div class="filter-active">当前过滤：<code>${escapeHtml(filterExpr)}</code></div>` : ''}
         <div class="table-wrap">
             <table class="data-table">
                 <thead>
@@ -2046,8 +2454,12 @@ function renderSearch() {
 
                     <div class="form-group">
                         <label class="form-label">过滤条件 (可选)</label>
-                        <input type="text" class="form-input" id="search-filter" placeholder='如: age > 18 AND category = "news"'>
-                        <div class="form-hint">DashVector 过滤表达式语法</div>
+                        <input type="text" class="form-input" id="search-filter" placeholder='如: age > 18 and category = "news"'>
+                        <div class="form-hint">可直接手写 DashVector 过滤表达式，也可用下方构造器生成</div>
+                        <details class="filter-builder-details">
+                            <summary>可视化构造器</summary>
+                            <div id="filter-builder-search" style="margin-top:10px"></div>
+                        </details>
                     </div>
 
                     <div class="form-group">
@@ -2074,6 +2486,8 @@ function renderSearch() {
             </div>
         </div>
     `;
+    renderFilterBuilder('search');
+    setFilterFieldOptions('search', searchFieldKeys());
 }
 
 function toggleSearchMode() {
@@ -2161,6 +2575,7 @@ function renderSearchResults() {
         if (typeof f === 'object') Object.keys(f).forEach(k => fieldKeys.add(k));
     });
     const fieldList = Array.from(fieldKeys).slice(0, 5);
+    setFilterFieldOptions('search', searchFieldKeys());
 
     resultsEl.innerHTML = `
         <div class="table-wrap" style="margin-bottom:16px">

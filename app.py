@@ -5,18 +5,26 @@ DashVector 可视化工具 — Flask 后端
 提供阿里云 DashVector 向量数据库的可视化管理 API
 """
 
+import functools
 import hashlib
 import html as html_lib
 import json
+import logging
+import math
 import os
+import platform
 import random
 import re
+import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 import xml.etree.ElementTree as ET
@@ -45,18 +53,72 @@ app = Flask(__name__, template_folder='templates')
 
 
 # ============================================================
+#  CORS 支持 - 仅放行本地来源（127.0.0.1 / localhost / ::1）
+# ============================================================
+
+# 本机回环主机名：只有这些来源才允许跨域调用本服务。
+# pywebview 窗口与浏览器直连 8899 均属同源请求，不受影响；
+# 静态预览代理（本机其它端口）也在此白名单内。
+LOCAL_ORIGIN_HOSTS = {'127.0.0.1', 'localhost', '::1'}
+
+
+def is_local_origin(origin):
+    """判断 Origin 是否为本机来源（localhost / 127.0.0.1 / ::1 的 http(s) 地址）"""
+    if not origin:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(origin)
+    except ValueError:
+        return False
+    if parsed.scheme not in ('http', 'https'):
+        return False
+    return (parsed.hostname or '').lower() in LOCAL_ORIGIN_HOSTS
+
+
+@app.after_request
+def add_cors_headers(resp):
+    """仅对本地来源回显跨域头，拒绝其它站点跨域调用本服务 API"""
+    origin = request.headers.get('Origin')
+    if not is_local_origin(origin):
+        return resp
+    # 回显具体来源而非 *，同时声明按 Origin 变化，避免缓存串味
+    resp.headers['Access-Control-Allow-Origin'] = origin
+    resp.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
+    resp.headers['Access-Control-Allow-Headers'] = 'Content-Type, X-DVM-Client'
+    resp.headers.add('Vary', 'Origin')
+    return resp
+
+
+# ============================================================
 #  应用版本与更新检查
 # ============================================================
 
-# 当前版本号：CI 打包时由 git tag 生成 _version.py（见 build.yml），
-# 源码运行时无该文件则使用下方默认值（发版时记得同步）
+# 当前版本号：CI 打包时由 git tag 生成 _version.py（见 build.yml）优先使用；
+# 日常构建与源码运行回退到仓库内提交的 version.py（发版时同步更新）
 try:
     from _version import APP_VERSION
 except ImportError:
-    APP_VERSION = '1.0.0'
+    from version import APP_VERSION
 
 # 更新源仓库（GitHub Releases），可用环境变量 DVM_GITHUB_REPO 覆盖
 GITHUB_REPO = os.environ.get('DVM_GITHUB_REPO', 'dqget/DashVector-Manager')
+
+# 自动更新只处理 Windows 打包产物；资产名需与 build.yml 的 PyInstaller --name 一致
+UPDATE_ASSET_NAME = 'DashVector-Manager.exe'
+UPDATE_CHECKSUMS_NAME = 'SHA256SUMS'
+UPDATE_MAX_BYTES = 200 * 1024 * 1024        # 安装包大小上限
+UPDATE_CHECKSUMS_MAX_BYTES = 64 * 1024      # 校验清单大小上限
+UPDATE_TAG_PATTERN = re.compile(r'^[A-Za-z0-9._-]+$')
+UPDATE_CLIENT_HEADER = 'X-DVM-Client'       # 自定义头：触发预检，挡掉跨站提交
+
+# 下载地址只允许 HTTPS + 固定主机；重定向逐跳复用同一校验
+ALLOWED_UPDATE_HOSTS = {'github.com', 'objects.githubusercontent.com', 'api.github.com'}
+
+_update_lock = threading.RLock()
+
+
+class UpdateError(RuntimeError):
+    """更新流程中的可预期错误（校验失败、来源不可信等）"""
 
 
 def parse_version(version_str):
@@ -79,14 +141,24 @@ def parse_version(version_str):
     return tuple(parts)
 
 
-# ---- 自动更新（仅 Windows 打包模式：下载新 exe -> 重命名交换 -> 重启）----
+def _normalize_tag(tag):
+    """校验 Release tag 只包含安全字符，避免拼出非法/越权 URL"""
+    value = (tag or '').strip()
+    if not value or not UPDATE_TAG_PATTERN.fullmatch(value):
+        raise UpdateError(f'更新源版本号异常：{value!r}')
+    return value
 
-WINDOWS_ASSET_NAME = 'DashVector-Manager.exe'   # 与 build.yml 的 PyInstaller 产物名一致
 
+# ---- 自动更新（仅 Windows 打包模式：下载新 exe -> 校验 -> 替换 -> 重启）----
 
 def _is_frozen_windows():
     """是否为 Windows 打包（exe）运行模式"""
     return sys.platform == 'win32' and getattr(sys, 'frozen', False)
+
+
+def _current_exe_path():
+    """当前运行的可执行文件绝对路径（测试中可替换）"""
+    return os.path.abspath(sys.executable)
 
 
 def can_auto_update():
@@ -94,50 +166,84 @@ def can_auto_update():
     if not _is_frozen_windows():
         return False
     try:
-        probe = os.path.join(get_base_dir(), '.update_write_test')
-        with open(probe, 'w'):
-            pass
+        # 用临时文件探测目录可写性，避免在安装目录留下探针文件
+        fd, probe = tempfile.mkstemp(prefix='.dvm-write-', dir=get_base_dir())
+        os.close(fd)
         os.remove(probe)
         return True
     except OSError:
         return False
 
 
-class UpdateDownload:
-    """更新包下载状态（全局单例，后台线程写、API 读）"""
-    status = 'idle'        # idle / downloading / downloaded / error
+class UpdateState:
+    """更新状态（后台线程写、接口读，读写都经 _update_lock）"""
+    status = 'idle'        # idle / downloading / downloaded / applying / error
     progress = 0           # 百分比 0-100；-1 表示未知总大小
     error = None
+    version = None         # 已下载版本号
+    sha256 = None          # 已下载安装包的 sha256
+    size = 0               # 已下载安装包字节数
+
+
+def _set_update_state(**fields):
+    with _update_lock:
+        for key, value in fields.items():
+            setattr(UpdateState, key, value)
 
 
 # 最新 Release 信息进程内缓存（避免检查+下载重复请求触发 GitHub 限流）
 _release_cache = {'time': 0, 'data': None}
 
 
+def _validate_update_url(url):
+    """只放行 HTTPS + 白名单主机，防止明文降级与任意主机下载"""
+    parsed = urllib.parse.urlsplit(url or '')
+    if parsed.scheme != 'https' or (parsed.hostname or '').lower() not in ALLOWED_UPDATE_HOSTS:
+        raise UpdateError(f'更新地址不在允许的 HTTPS 范围内：{url}')
+    return url
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """GitHub 资产会 302 到对象存储：每一跳都重新校验 scheme 与主机"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_update_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_UPDATE_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
+def _open_update_url(url, timeout, headers=None):
+    """带 URL 校验的下载请求入口（测试可 monkeypatch）"""
+    _validate_update_url(url)
+    req = urllib.request.Request(
+        url, headers=headers or {'User-Agent': 'DashVector-Manager'})
+    return _UPDATE_OPENER.open(req, timeout=timeout)
+
+
 def fetch_latest_release():
     """
     拉取最新 Release 信息（带 60 秒进程内缓存，检查与下载共用一份）。
-    优先走 GitHub API；匿名限流（403）时回退到 releases.atom 订阅源
-    （借鉴 AnotherRedisDesktopManager 的做法，atom 不受 API 限流约束）。
-    注意：atom 会包含预发布版本，且回退结果不含资产 sha256，下载时跳过校验。
+    优先走 GitHub API；匿名限流（403）时回退到 releases.atom 订阅源。
+    注意：atom 回退结果不含资产列表，下载时按固定命名规则拼地址。
     """
     now = time.time()
     if _release_cache['data'] is not None and now - _release_cache['time'] < 60:
         return _release_cache['data']
 
-    req = urllib.request.Request(
-        f'https://api.github.com/repos/{GITHUB_REPO}/releases/latest',
-        headers={
-            'User-Agent': 'DashVector-Manager',
-            'Accept': 'application/vnd.github+json',
-        })
+    headers = {
+        'User-Agent': 'DashVector-Manager',
+        'Accept': 'application/vnd.github+json',
+    }
     try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with _open_update_url(
+                f'https://api.github.com/repos/{GITHUB_REPO}/releases/latest',
+                timeout=8, headers=headers) as resp:
             data = json.loads(resp.read().decode('utf-8'))
     except urllib.error.HTTPError as e:
         if e.code != 403:
             raise
-        # API 匿名限流，回退 atom 订阅源（首条 entry 即最新 Release）
         data = _fetch_latest_release_from_atom()
 
     _release_cache['time'] = now
@@ -147,102 +253,242 @@ def fetch_latest_release():
 
 def _fetch_latest_release_from_atom():
     """解析 releases.atom 订阅源，返回与 API 结构兼容的最小 Release 字典"""
-    feed_req = urllib.request.Request(
-        f'https://github.com/{GITHUB_REPO}/releases.atom',
-        headers={'User-Agent': 'DashVector-Manager'})
-    with urllib.request.urlopen(feed_req, timeout=8) as resp:
+    with _open_update_url(
+            f'https://github.com/{GITHUB_REPO}/releases.atom', timeout=8) as resp:
         root = ET.fromstring(resp.read().decode('utf-8'))
     ns = {'a': 'http://www.w3.org/2005/Atom'}
     entry = root.find('a:entry', ns)
     if entry is None:
-        raise RuntimeError('更新源信息异常（atom 无条目）')
+        raise UpdateError('更新源信息异常（atom 无条目）')
 
-    tag = (entry.findtext('a:title', '', ns) or '').strip()
-    if not tag:
-        raise RuntimeError('更新源信息异常（无法解析版本号）')
+    # 注意：atom 的 <title> 是 Release 标题（可能被自定义为 "Release v1.1.1"），
+    # 必须从 tag 链接或 entry id 取 tag，不能用 title 当版本号。
     link = entry.find('a:link', ns)
+    href = link.get('href') if link is not None else ''
+    tag = ''
+    match = re.search(r'/releases/tag/([^/?#]+)', href or '')
+    if match:
+        tag = urllib.parse.unquote(match.group(1))
+    else:
+        entry_id = entry.findtext('a:id', '', ns) or ''
+        tag = urllib.parse.unquote(entry_id.rsplit('/', 1)[-1])
+    tag = _normalize_tag(tag)
+
     # atom 的发布说明是 HTML，去标签转纯文本
     notes_html = entry.findtext('a:content', '', ns) or ''
     notes = html_lib.unescape(re.sub(r'<[^>]+>', '', notes_html)).strip()
     return {
         'tag_name': tag,
-        'html_url': link.get('href') if link is not None else f'https://github.com/{GITHUB_REPO}/releases',
+        'html_url': href or f'https://github.com/{GITHUB_REPO}/releases',
         'body': notes,
-        'assets': [],     # atom 不提供资产列表与 sha256
+        'assets': [],     # atom 不提供资产列表
     }
 
 
+def _parse_sha256sums(text):
+    """解析 `sha256sum` 格式清单，返回 {文件名: sha256}"""
+    sums = {}
+    for line in (text or '').splitlines():
+        parts = line.strip().split()
+        if len(parts) < 2:
+            continue
+        digest = parts[0].lower()
+        name = os.path.basename(parts[-1].lstrip('*'))
+        if re.fullmatch(r'[0-9a-f]{64}', digest):
+            sums[name] = digest
+    return sums
+
+
+def _read_checksums(release, tag):
+    """下载并解析 Release 附带的 SHA256SUMS（API 与 atom 路径共用）"""
+    asset = next((a for a in release.get('assets', [])
+                  if a.get('name') == UPDATE_CHECKSUMS_NAME), None)
+    if asset is not None:
+        url = asset.get('browser_download_url') or ''
+    else:
+        url = f'https://github.com/{GITHUB_REPO}/releases/download/{tag}/{UPDATE_CHECKSUMS_NAME}'
+    try:
+        with _open_update_url(url, timeout=15) as resp:
+            raw = resp.read(UPDATE_CHECKSUMS_MAX_BYTES + 1)
+    except Exception as exc:
+        raise UpdateError(
+            f'未能获取 SHA256SUMS 校验清单（{exc}），已拒绝自动更新，请前往 Release 页面手动下载') from exc
+    if len(raw) > UPDATE_CHECKSUMS_MAX_BYTES:
+        raise UpdateError('校验清单异常（超出大小上限），已拒绝自动更新，请前往 Release 页面手动下载')
+    return _parse_sha256sums(raw.decode('utf-8', 'replace'))
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _remove_file(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def _download_update_worker():
-    """后台下载最新版 Windows 安装包到 exe 同目录（.new 结尾）"""
+    """后台下载最新版 Windows 安装包到 exe 同目录（.new 结尾），校验通过才落盘"""
+    dest = os.path.join(get_base_dir(), UPDATE_ASSET_NAME + '.new')
+    part = dest + '.part'
     try:
         release = fetch_latest_release()
+        tag = _normalize_tag(release.get('tag_name') or '')
+        version = tag.lstrip('vV')
+
         asset = next((a for a in release.get('assets', [])
-                      if a.get('name') == WINDOWS_ASSET_NAME), None)
-
-        dest = os.path.join(get_base_dir(), WINDOWS_ASSET_NAME + '.new')
+                      if a.get('name') == UPDATE_ASSET_NAME), None)
         if asset is not None:
-            download_url = asset['browser_download_url']
-            digest = asset.get('digest') or ''
-            expect_sha256 = digest[7:] if digest.startswith('sha256:') else None
+            download_url = asset.get('browser_download_url') or ''
+            asset_size = int(asset.get('size') or 0)
+            digest = (asset.get('digest') or '').lower()
+            asset_digest = digest[len('sha256:'):] if digest.startswith('sha256:') else None
         else:
-            # atom 回退结果无资产信息：按固定命名规则拼下载地址，跳过 sha256 校验
-            tag = (release.get('tag_name') or '').strip()
-            download_url = f'https://github.com/{GITHUB_REPO}/releases/download/{tag}/{WINDOWS_ASSET_NAME}'
-            expect_sha256 = None
+            # atom 回退不含资产信息：按固定命名规则拼地址，哈希仍从 SHA256SUMS 取
+            download_url = (f'https://github.com/{GITHUB_REPO}/releases/download/'
+                            f'{tag}/{UPDATE_ASSET_NAME}')
+            asset_size = 0
+            asset_digest = None
 
-        # GitHub 资产下载地址会 302 到对象存储，urllib 自动跟随
-        req = urllib.request.Request(download_url,
-                                     headers={'User-Agent': 'DashVector-Manager'})
+        if asset_size > UPDATE_MAX_BYTES:
+            raise UpdateError('安装包超出大小上限（200MB），已放弃自动更新')
+
+        expect_sha256 = _read_checksums(release, tag).get(UPDATE_ASSET_NAME)
+        if not expect_sha256:
+            # 没有校验清单就不自动安装，避免运行未经完整性校验的二进制
+            raise UpdateError('Release 未提供 SHA256SUMS 校验清单，已拒绝自动更新，请前往 Release 页面手动下载')
+        if asset_digest and asset_digest != expect_sha256:
+            raise UpdateError('安装包校验信息不一致（digest 与 SHA256SUMS 不符），已放弃自动更新')
+
+        # 清理上一轮可能残留的包，避免把旧文件当成新下载
+        _remove_file(part)
+        _remove_file(dest)
+
         sha = hashlib.sha256()
-        with urllib.request.urlopen(req, timeout=120) as resp, \
-                open(dest + '.part', 'wb') as f:
-            total = int(resp.headers.get('Content-Length') or 0)
-            done = 0
+        done = 0
+        with _open_update_url(download_url, timeout=120) as resp, open(part, 'wb') as f:
+            raw_length = resp.headers.get('Content-Length')
+            total = int(raw_length) if str(raw_length or '').isdigit() else 0
+            if total > UPDATE_MAX_BYTES:
+                raise UpdateError('安装包超出大小上限（200MB），已放弃自动更新')
             while True:
                 chunk = resp.read(256 * 1024)
                 if not chunk:
                     break
+                done += len(chunk)
+                if done > UPDATE_MAX_BYTES:
+                    raise UpdateError('安装包超出大小上限（200MB），已中止下载')
                 f.write(chunk)
                 sha.update(chunk)
-                done += len(chunk)
-                UpdateDownload.progress = round(done * 100 / total, 1) if total else -1
+                UpdateState.progress = round(done * 100 / total, 1) if total else -1
 
-        if expect_sha256 and sha.hexdigest() != expect_sha256:
-            os.remove(dest + '.part')
-            raise RuntimeError('安装包校验失败（sha256 不匹配），已放弃本次更新')
+        if asset_size and done != asset_size:
+            raise UpdateError(f'安装包大小校验失败（期望 {asset_size} 字节，实际 {done} 字节）')
+        actual_sha256 = sha.hexdigest()
+        if actual_sha256 != expect_sha256:
+            raise UpdateError('安装包校验失败（sha256 不匹配），已放弃本次更新')
+        with open(part, 'rb') as f:
+            if f.read(2) != b'MZ':
+                raise UpdateError('安装包格式异常（不是有效的 Windows 可执行文件）')
 
-        os.replace(dest + '.part', dest)
-        UpdateDownload.status = 'downloaded'
-        UpdateDownload.progress = 100
-    except Exception as e:
-        UpdateDownload.status = 'error'
-        UpdateDownload.error = str(e)
+        os.replace(part, dest)
+        _set_update_state(
+            status='downloaded', progress=100, error=None,
+            version=version, sha256=expect_sha256, size=done)
+    except Exception as exc:
+        _remove_file(part)
+        _remove_file(dest)
+        _set_update_state(status='error', error=str(exc))
 
 
-def cleanup_update_files():
-    """启动时清理上次自动更新残留（旧 exe 备份与未完成下载）"""
+def _verify_update_file(path, expect_sha256, expect_size):
+    """apply 前复验：大小、sha256、PE 头（防止下载后文件被替换）"""
+    if not os.path.isfile(path):
+        raise UpdateError('新版本安装包不存在，请重新下载')
+    if not expect_sha256:
+        raise UpdateError('缺少更新包校验信息，请重新下载')
+    if expect_size:
+        actual_size = os.path.getsize(path)
+        if actual_size != expect_size:
+            raise UpdateError(f'安装包大小校验失败（期望 {expect_size} 字节，实际 {actual_size} 字节），请重新下载')
+    if _sha256_file(path) != expect_sha256:
+        raise UpdateError('安装包校验失败（sha256 不匹配），请重新下载')
+    with open(path, 'rb') as f:
+        if f.read(2) != b'MZ':
+            raise UpdateError('安装包格式异常（不是有效的 Windows 可执行文件），请重新下载')
+
+
+def _schedule_restart(exe):
+    """拉起新进程后退出当前进程（延迟 1 秒让接口响应先送达前端）"""
+    def _restart():
+        time.sleep(1.0)
+        try:
+            subprocess.Popen([exe, '--update-restart'])
+        except OSError as exc:
+            # 启动失败时保留旧进程，避免用户既没有窗口也没有进程
+            _set_update_state(status='error', error=f'启动新版本失败：{exc}')
+            return
+        os._exit(0)                  # 立即退出旧进程（释放 8899 端口）
+
+    threading.Thread(target=_restart, daemon=True).start()
+
+
+def cleanup_update_files(final=False):
+    """
+    清理自动更新残留。
+      - 启动阶段（final=False）：只删未完成的 .part 与未校验的 .new，
+        保留 .old 备份，供新版本启动失败时人工回退。
+      - 健康启动后（final=True）：确认当前 exe 存在且非空，才删除 .old。
+    """
     if not _is_frozen_windows():
         return
-    for suffix in ('.old', '.new.part', '.new'):
-        path = os.path.join(get_base_dir(), WINDOWS_ASSET_NAME + suffix)
-        try:
-            if os.path.exists(path):
-                os.remove(path)
-        except OSError:
-            pass    # 旧进程可能尚未完全退出，留待下次启动清理
+    base = get_base_dir()
+    stale = [UPDATE_ASSET_NAME + '.new.part']
+    if not final:
+        stale.append(UPDATE_ASSET_NAME + '.new')
+    for name in stale:
+        _remove_file(os.path.join(base, name))
+
+    if not final:
+        return
+    exe = _current_exe_path()
+    if os.path.isfile(exe) and os.path.getsize(exe) > 0:
+        _remove_file(exe + '.old')
 
 
 # ============================================================
-#  CORS 支持 - 允许预览代理页面跨域访问 8899 服务
+#  本地请求校验（挡掉跨站触发更新/打开链接）
 # ============================================================
 
-@app.after_request
-def add_cors_headers(resp):
-    """为所有响应添加跨域头，使静态预览页面也能调用本服务 API"""
-    resp.headers['Access-Control-Allow-Origin'] = '*'
-    resp.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
-    resp.headers['Access-Control-Allow-Headers'] = 'Content-Type'
-    return resp
+def is_local_request():
+    """
+    状态变更接口的来源校验：
+      - 带 Origin / Referer 时，必须是本机回环地址；
+      - 必须带自定义头 X-DVM-Client（浏览器跨站请求需要预检，CORS 只放行本地来源）。
+    """
+    origin = request.headers.get('Origin')
+    if origin and not is_local_origin(origin):
+        return False
+    referer = request.headers.get('Referer')
+    if referer and not is_local_origin(referer):
+        return False
+    return request.headers.get(UPDATE_CLIENT_HEADER) == '1'
+
+
+def require_local_request(view):
+    """装饰器：非本地来源直接 403"""
+    @functools.wraps(view)
+    def wrapper(*args, **kwargs):
+        if not is_local_request():
+            return jsonify({'error': '拒绝非本地来源的请求'}), 403
+        return view(*args, **kwargs)
+    return wrapper
 
 
 # ============================================================
@@ -282,17 +528,166 @@ def reset_connection():
 
 
 # ============================================================
-#  本地连接配置存储（connections.json）
+#  配置文件路径解析（connections.json / embeddings.json）
+#  所有路径都从这里出，不要在别处拼路径
 # ============================================================
 
+APP_DIR_NAME = 'DashVector-Manager'          # Windows / macOS 的目录名
+LINUX_APP_DIR_NAME = 'dashvector-manager'    # Linux 按 XDG 惯例用小写
+PORTABLE_FLAG_NAME = 'portable.flag'
+CONFIG_DIR_ENV = 'DVM_CONFIG_DIR'
+CONFIG_FILE_NAMES = ('connections.json', 'embeddings.json')
+
+logger = logging.getLogger('dashvector.config')
+
+# 可注入的配置根目录：显式赋值（或测试 monkeypatch）后优先于环境变量与平台默认值
+CONFIG_DIR_OVERRIDE = None
+
+
 def get_base_dir():
-    """应用根目录：PyInstaller 打包后取 exe 所在目录"""
+    """应用根目录：PyInstaller 打包后取 exe 所在目录（便携模式与历史版本的存放位置）"""
     if getattr(sys, 'frozen', False):
         return os.path.dirname(os.path.abspath(sys.executable))
     return os.path.dirname(os.path.abspath(__file__))
 
 
-CONNECTIONS_FILE = os.path.join(get_base_dir(), 'connections.json')
+def is_portable_mode(base_dir=None):
+    """应用根目录下存在 portable.flag 时视为便携模式"""
+    base = get_base_dir() if base_dir is None else base_dir
+    return os.path.isfile(os.path.join(base, PORTABLE_FLAG_NAME))
+
+
+def get_platform_config_dir(system=None, env=None):
+    """
+    按操作系统给出标准配置目录（不含便携模式与环境变量覆盖）：
+      Windows: %APPDATA%\\DashVector-Manager
+      macOS:   ~/Library/Application Support/DashVector-Manager
+      Linux:   $XDG_CONFIG_HOME/dashvector-manager（默认 ~/.config/dashvector-manager）
+    """
+    env = os.environ if env is None else env
+    system = platform.system() if system is None else system
+
+    if system == 'Windows':
+        base = env.get('APPDATA') or os.path.join(os.path.expanduser('~'), 'AppData', 'Roaming')
+        return os.path.join(base, APP_DIR_NAME)
+    if system == 'Darwin':
+        home = os.path.expanduser('~')
+        return os.path.join(home, 'Library', 'Application Support', APP_DIR_NAME)
+    base = env.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
+    return os.path.join(base, LINUX_APP_DIR_NAME)
+
+
+def get_config_dir(root=None):
+    """
+    解析配置文件所在目录，优先级从高到低：
+      1. 显式注入的 root（测试 / 调用方指定）
+      2. 环境变量 DVM_CONFIG_DIR 指定的目录（便携部署到 U 盘等场景）
+      3. 应用根目录存在 portable.flag（沿用旧的 exe/项目目录逻辑）
+      4. 系统标准配置目录
+    """
+    if root is None:
+        root = CONFIG_DIR_OVERRIDE
+    if root:
+        return os.path.abspath(os.path.expanduser(str(root)))
+
+    env_dir = (os.environ.get(CONFIG_DIR_ENV) or '').strip()
+    if env_dir:
+        return os.path.abspath(os.path.expanduser(os.path.expandvars(env_dir)))
+
+    if is_portable_mode():
+        return get_base_dir()
+
+    return os.path.abspath(get_platform_config_dir())
+
+
+def get_config_file(name, root=None):
+    """配置文件名 → 绝对路径"""
+    return os.path.join(get_config_dir(root), name)
+
+
+def get_connections_file():
+    return get_config_file('connections.json')
+
+
+def get_embeddings_file():
+    return get_config_file('embeddings.json')
+
+
+def restrict_file_permissions(path):
+    """POSIX 下把配置文件权限收紧到 0600（内含明文 API Key）；Windows 依赖用户目录隔离"""
+    if os.name == 'nt':
+        return
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def write_json_config(path, data):
+    """写入 JSON 配置文件：自动建目录，新建文件在 POSIX 下设 0600"""
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    existed = os.path.exists(path)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    if not existed:
+        restrict_file_permissions(path)
+
+
+def _backup_path(path):
+    """旧配置文件的备份名：优先 *.bak，已存在则追加序号避免覆盖历史备份"""
+    candidate = path + '.bak'
+    index = 1
+    while os.path.exists(candidate):
+        candidate = f'{path}.bak.{index}'
+        index += 1
+    return candidate
+
+
+def migrate_legacy_config(target_dir=None, legacy_dir=None):
+    """
+    首次启动迁移：把旧目录（exe/项目目录）里的配置文件搬到当前配置目录。
+      - 新位置没有、旧位置有：复制到新位置，旧文件改名为 *.bak
+      - 两边都有：以新位置为准，旧文件改名为 *.bak（不静默覆盖新文件）
+      - 两边都没有：什么都不做
+    便携模式下新旧位置相同，直接跳过。返回 [(文件名, 处理方式)]，整体记一条日志。
+    """
+    target = get_config_dir(target_dir)
+    legacy = os.path.abspath(get_base_dir() if legacy_dir is None else legacy_dir)
+    if os.path.normcase(target) == os.path.normcase(legacy):
+        return []
+
+    migrated = []
+    for name in CONFIG_FILE_NAMES:
+        src = os.path.join(legacy, name)
+        dst = os.path.join(target, name)
+        if not os.path.isfile(src):
+            continue
+
+        if os.path.exists(dst):
+            action = '保留新文件'
+        else:
+            try:
+                os.makedirs(target, exist_ok=True)
+                shutil.copy2(src, dst)
+            except OSError as exc:
+                logger.warning('配置迁移：复制 %s 到 %s 失败：%s', src, dst, exc)
+                continue
+            restrict_file_permissions(dst)
+            action = '已复制'
+
+        backup = _backup_path(src)
+        try:
+            os.replace(src, backup)
+        except OSError as exc:
+            logger.warning('配置迁移：备份 %s 失败：%s', src, exc)
+            continue
+        migrated.append((name, action))
+
+    if migrated:
+        detail = '；'.join(f'{name}（{action}，旧文件已备份）' for name, action in migrated)
+        logger.info('配置迁移 %s → %s：%s', legacy, target, detail)
+    return migrated
 
 
 class ConnectionStore:
@@ -300,10 +695,15 @@ class ConnectionStore:
     _lock = threading.Lock()
 
     @staticmethod
+    def path():
+        """连接配置文件路径（每次按当前配置目录解析，便于便携模式与测试注入）"""
+        return get_connections_file()
+
+    @staticmethod
     def load():
         """读取全部连接配置，文件不存在或损坏时返回空列表"""
         try:
-            with open(CONNECTIONS_FILE, 'r', encoding='utf-8') as f:
+            with open(ConnectionStore.path(), 'r', encoding='utf-8') as f:
                 data = json.load(f)
                 return data if isinstance(data, list) else []
         except (OSError, ValueError):
@@ -311,8 +711,7 @@ class ConnectionStore:
 
     @staticmethod
     def save(connections):
-        with open(CONNECTIONS_FILE, 'w', encoding='utf-8') as f:
-            json.dump(connections, f, ensure_ascii=False, indent=2)
+        write_json_config(ConnectionStore.path(), connections)
 
     @staticmethod
     def get(name):
@@ -352,8 +751,6 @@ def mask_api_key(key):
 #  本地 Embedding 模型配置存储（embeddings.json）
 # ============================================================
 
-EMBEDDINGS_FILE = os.path.join(get_base_dir(), 'embeddings.json')
-
 # DashScope 的 OpenAI 兼容模式 embeddings 端点
 DASHSCOPE_COMPATIBLE_EMBEDDINGS_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings'
 
@@ -378,10 +775,15 @@ class EmbeddingStore:
     _lock = threading.Lock()
 
     @staticmethod
+    def path():
+        """Embedding 配置文件路径（每次按当前配置目录解析）"""
+        return get_embeddings_file()
+
+    @staticmethod
     def load():
         """读取全部 Embedding 模型配置，文件不存在或损坏时返回空列表"""
         try:
-            with open(EMBEDDINGS_FILE, 'r', encoding='utf-8') as f:
+            with open(EmbeddingStore.path(), 'r', encoding='utf-8') as f:
                 data = json.load(f)
                 return data if isinstance(data, list) else []
         except (OSError, ValueError):
@@ -389,8 +791,7 @@ class EmbeddingStore:
 
     @staticmethod
     def save(embeddings):
-        with open(EMBEDDINGS_FILE, 'w', encoding='utf-8') as f:
-            json.dump(embeddings, f, ensure_ascii=False, indent=2)
+        write_json_config(EmbeddingStore.path(), embeddings)
 
     @staticmethod
     def get(name):
@@ -625,27 +1026,326 @@ def safe_jsonify(data):
         return jsonify(json.loads(json.dumps(data, default=to_jsonable)))
 
 
+def normalize_dimension(value):
+    """
+    把维度值安全转换为正整数，非法时返回 None。
+    容忍 '512'、512.0、'512.0' 等写法；0、负数、布尔值、
+    非数字字符串、None 一律视为无效。
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        dim = int(value)
+    except (TypeError, ValueError, OverflowError):
+        # 字符串/浮点写法（如 '512.0'）再试一次浮点解析
+        try:
+            dim = int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return dim if dim > 0 else None
+
+
 def extract_dimension(info, default=128):
     """
     从集合详情（dict 或 protobuf CollectionInfo）提取向量维度。
     protobuf 对象直接访问 .dimension；dict 走多字段兼容。
+    维度值缺失或非数字时返回 default，不抛异常。
     """
     if info is None:
         return default
     # protobuf CollectionInfo: 有 dimension 属性
-    if hasattr(info, 'dimension') and info.dimension:
-        return int(info.dimension)
+    if hasattr(info, 'dimension'):
+        dim = normalize_dimension(getattr(info, 'dimension', None))
+        if dim:
+            return dim
     # dict: 兼容多种字段名
     if isinstance(info, dict):
         for key in ('dimension', 'dims', 'dim'):
-            v = info.get(key)
-            if v:
-                return int(v)
+            dim = normalize_dimension(info.get(key))
+            if dim:
+                return dim
         # MessageToDict 转出的 camelCase 键名兜底
         for key in info:
-            if 'dimension' in key.lower() and info[key]:
-                return int(info[key])
+            if 'dimension' in key.lower():
+                dim = normalize_dimension(info[key])
+                if dim:
+                    return dim
     return default
+
+
+# ============================================================
+#  过滤表达式构造（DashVector filter 语法）
+# ============================================================
+
+# DashVector filter 表达式：<field> <operator> <value>，
+# 多条条件用 and / or 组合，支持括号。字符串值用引号包裹，
+# 列表值用 (v1, v2) 形式。参考官方条件过滤检索文档。
+
+# 字段名规则：字母或下划线开头，仅含字母、数字、下划线
+FILTER_FIELD_PATTERN = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+FILTER_FIELD_MAX_LENGTH = 128
+FILTER_MAX_CONDITIONS = 20
+FILTER_MAX_STRING_LENGTH = 1024
+FILTER_MAX_EXPRESSION_LENGTH = 4096
+
+FILTER_LOGICS = ('and', 'or')
+FILTER_OPERATORS = ('=', '!=', '>', '>=', '<', '<=', 'in', 'not in', 'like')
+FILTER_LIST_OPERATORS = ('in', 'not in')
+FILTER_VALUE_TYPES = ('string', 'number', 'boolean', 'string_list', 'number_list')
+FILTER_LIST_VALUE_TYPES = ('string_list', 'number_list')
+# 与逻辑运算符/字面量同名的字段无法安全出现在表达式中
+FILTER_RESERVED_FIELDS = frozenset({
+    'and', 'or', 'not', 'in', 'like', 'true', 'false', 'null'
+})
+
+
+class FilterExpressionError(ValueError):
+    """结构化过滤条件无法转换为合法的 DashVector 表达式。"""
+
+
+def validate_filter_field(field):
+    """
+    校验过滤字段名（基本校验，不做 Schema 存在性检查）。
+    合法时返回 None，否则返回错误提示。
+    """
+    if not isinstance(field, str) or not field.strip():
+        return '字段名不能为空'
+    name = field.strip()
+    if len(name) > FILTER_FIELD_MAX_LENGTH:
+        return f'字段名长度不能超过 {FILTER_FIELD_MAX_LENGTH} 个字符'
+    if not FILTER_FIELD_PATTERN.match(name):
+        return f'字段名 "{name}" 不合法：需以字母或下划线开头，且只能包含字母、数字、下划线'
+    if name.lower() in FILTER_RESERVED_FIELDS:
+        return f'字段名 "{name}" 是保留字，不能作为过滤字段'
+    return None
+
+
+def _escape_filter_string(value):
+    """把值转为带双引号的 DashVector 字符串字面量。"""
+    if isinstance(value, bool) or value is None:
+        raise FilterExpressionError('字符串值无效')
+    text = str(value)
+    if len(text) > FILTER_MAX_STRING_LENGTH:
+        raise FilterExpressionError(f'字符串值长度不能超过 {FILTER_MAX_STRING_LENGTH} 个字符')
+    if any(ch in text for ch in ('\n', '\r', '\x00')):
+        raise FilterExpressionError('字符串值不能包含换行符或空字符')
+    escaped = text.replace('\\', '\\\\').replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _format_filter_number(value):
+    """把值转为 DashVector 数值字面量（int / float）。"""
+    if isinstance(value, bool) or value is None:
+        raise FilterExpressionError('数值无效')
+
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            raise FilterExpressionError('数值不能为空')
+        try:
+            number = float(text)
+        except ValueError:
+            raise FilterExpressionError(f'数值 "{value}" 不合法')
+    elif isinstance(value, (int, float)):
+        number = value
+    else:
+        raise FilterExpressionError(f'数值 "{value}" 不合法')
+
+    if isinstance(number, float) and not math.isfinite(number):
+        raise FilterExpressionError('数值必须是有限数字')
+    if isinstance(number, int):
+        return str(number)
+    if number.is_integer():
+        return str(int(number))
+    return repr(number)
+
+
+def _format_filter_boolean(value):
+    """把值转为 true / false 字面量。"""
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ('true', 'false'):
+            return text
+    raise FilterExpressionError(f'布尔值 "{value}" 不合法，只能是 true 或 false')
+
+
+def _split_filter_list(value):
+    """把列表值统一拆成元素列表，支持数组或英文逗号分隔字符串。"""
+    if isinstance(value, str):
+        items = [item.strip() for item in value.split(',')]
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        raise FilterExpressionError('列表值必须是数组或英文逗号分隔的字符串')
+
+    if not items or any(isinstance(item, str) and not item.strip() for item in items):
+        raise FilterExpressionError('列表值不能为空，多个值请用英文逗号分隔')
+    if len(items) > 100:
+        raise FilterExpressionError('列表值最多支持 100 个元素')
+    return items
+
+
+def format_filter_value(value, value_type='string'):
+    """按值类型格式化过滤值字面量。"""
+    if not isinstance(value_type, str) or value_type.strip().lower() not in FILTER_VALUE_TYPES:
+        raise FilterExpressionError(f'不支持的值类型: {value_type}')
+    value_type = value_type.strip().lower()
+
+    if value_type == 'string':
+        return _escape_filter_string(value)
+    if value_type == 'number':
+        return _format_filter_number(value)
+    if value_type == 'boolean':
+        return _format_filter_boolean(value)
+    if value_type == 'string_list':
+        items = _split_filter_list(value)
+        return '(' + ', '.join(_escape_filter_string(item) for item in items) + ')'
+    # number_list
+    items = _split_filter_list(value)
+    return '(' + ', '.join(_format_filter_number(item) for item in items) + ')'
+
+
+def build_filter_condition(field, operator, value, value_type='string'):
+    """
+    构造单条过滤条件，返回形如 ``age > 18`` 的表达式。
+    参数不合法时抛出 FilterExpressionError。
+    """
+    err = validate_filter_field(field)
+    if err:
+        raise FilterExpressionError(err)
+
+    if not isinstance(operator, str) or not operator.strip():
+        raise FilterExpressionError('运算符不能为空')
+    op = operator.strip().lower()
+    if op not in FILTER_OPERATORS:
+        raise FilterExpressionError(
+            f'不支持的运算符 "{operator}"，可选: {", ".join(FILTER_OPERATORS)}'
+        )
+
+    if not isinstance(value_type, str) or value_type.strip().lower() not in FILTER_VALUE_TYPES:
+        raise FilterExpressionError(f'不支持的值类型: {value_type}')
+    vtype = value_type.strip().lower()
+
+    if op == 'like' and vtype != 'string':
+        raise FilterExpressionError('like 运算符只支持字符串值')
+    if op in FILTER_LIST_OPERATORS and vtype not in FILTER_LIST_VALUE_TYPES:
+        raise FilterExpressionError(
+            f'{op} 运算符需要列表值类型（string_list 或 number_list）'
+        )
+    if op not in FILTER_LIST_OPERATORS and vtype in FILTER_LIST_VALUE_TYPES:
+        raise FilterExpressionError(
+            f'{op} 运算符不支持列表值类型，请改用 in 或 not in'
+        )
+    if vtype == 'boolean' and op not in ('=', '!='):
+        raise FilterExpressionError('布尔值只支持 = 或 != 运算符')
+
+    return f'{field.strip()} {op} {format_filter_value(value, vtype)}'
+
+
+def build_filter_expression(conditions, logic='and'):
+    """
+    把结构化条件转换为一整条 DashVector 过滤表达式。
+
+    conditions: [{field, operator, value, value_type}, ...]
+    logic:      'and' / 'or'，多条条件时的组合方式
+    返回表达式字符串；无有效条件时返回空串（表示不过滤）。
+    """
+    if conditions is None:
+        conditions = []
+    if not isinstance(conditions, (list, tuple)):
+        raise FilterExpressionError('conditions 必须是条件数组')
+    if len(conditions) > FILTER_MAX_CONDITIONS:
+        raise FilterExpressionError(f'最多支持 {FILTER_MAX_CONDITIONS} 条条件')
+
+    if not isinstance(logic, str) or logic.strip().lower() not in FILTER_LOGICS:
+        raise FilterExpressionError('条件组合方式必须是 and 或 or')
+    joiner = ' ' + logic.strip().lower() + ' '
+
+    parts = []
+    for index, condition in enumerate(conditions, 1):
+        if not isinstance(condition, dict):
+            raise FilterExpressionError(f'第 {index} 条条件格式不正确')
+        operator = condition.get('operator')
+        op_norm = operator.strip().lower() if isinstance(operator, str) else ''
+        value_type = condition.get('value_type')
+        if not value_type:
+            value_type = 'string_list' if op_norm in FILTER_LIST_OPERATORS else 'string'
+        try:
+            parts.append(build_filter_condition(
+                condition.get('field'),
+                operator,
+                condition.get('value'),
+                value_type
+            ))
+        except FilterExpressionError as e:
+            raise FilterExpressionError(f'第 {index} 条条件: {e}')
+
+    if not parts:
+        return ''
+    if len(parts) == 1:
+        return parts[0]
+
+    expression = '(' + joiner.join(parts) + ')'
+    if len(expression) > FILTER_MAX_EXPRESSION_LENGTH:
+        raise FilterExpressionError('过滤表达式过长，请减少条件数量或缩短值')
+    return expression
+
+
+def validate_filter_expression(expression):
+    """
+    对最终过滤表达式做基础语法校验：长度、括号/引号配对、是否含比较运算符。
+    不做完整语法解析，最终仍以 DashVector 服务端校验为准。
+    空表达式表示不过滤，返回 None；否则返回错误提示。
+    """
+    if expression is None:
+        return None
+    if not isinstance(expression, str):
+        return '过滤表达式必须是字符串'
+
+    expr = expression.strip()
+    if not expr:
+        return None
+    if len(expr) > FILTER_MAX_EXPRESSION_LENGTH:
+        return '过滤表达式过长'
+
+    depth = 0
+    quote = None
+    escaped = False
+    for ch in expr:
+        if quote:
+            if escaped:
+                escaped = False
+            elif ch == '\\':
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+        elif ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+            if depth < 0:
+                return '过滤表达式括号不匹配'
+    if quote:
+        return '过滤表达式引号未闭合'
+    if depth:
+        return '过滤表达式括号不匹配'
+
+    if re.match(r'^\s*(?:and|or)\b', expr, re.IGNORECASE):
+        return '过滤表达式不完整，缺少左侧条件'
+    if re.search(
+        r'(?:!=|>=|<=|=|>|<|\bin\b|\bnot\s+in\b|\blike\b|\band\b|\bor\b)\s*$',
+        expr, re.IGNORECASE
+    ):
+        return '过滤表达式不完整，运算符缺少操作数'
+
+    if not re.search(r'!=|>=|<=|=|>|<|\bin\b|\bnot\s+in\b|\blike\b', expr, re.IGNORECASE):
+        return '过滤表达式缺少比较运算符'
+    return None
 
 
 # ============================================================
@@ -941,6 +1641,30 @@ def health():
     })
 
 
+# ============================================================
+#  路由 — 过滤表达式构造
+# ============================================================
+
+@app.route('/api/filter/build', methods=['POST'])
+def build_filter():
+    """
+    把前端「字段 / 操作符 / 值」结构化条件转换为 DashVector filter 表达式。
+    纯计算、不依赖 DashVector 连接，便于前端实时预览。
+    """
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = {}
+    try:
+        expression = build_filter_expression(
+            data.get('conditions') or [],
+            data.get('logic') or 'and'
+        )
+    except FilterExpressionError as e:
+        return jsonify({'valid': False, 'error': str(e)}), 400
+    return jsonify({'valid': True, 'expression': expression})
+
+
+
 @app.route('/api/connect', methods=['POST'])
 def connect():
     """
@@ -1142,13 +1866,23 @@ def fetch_docs(name):
     """
     浏览文档 — 使用随机向量查询获取文档列表
     DashVector 无直接 "列出全部文档" API，
-    此处用随机向量 + topk 模拟分页浏览
+    此处用随机向量 + topk 模拟分页浏览。
+
+    注意：返回的是"随机中心点的 TopK 近邻"采样结果，
+    既不是全量列表，也不可复现（每次随机中心不同）。
+    响应中通过 sampled / sample_method / sample_note 明确标识，
+    避免调用方（前端）把它当成全量数据。
     """
     client, err = require_client()
     if err:
         return err
 
     topk = request.args.get('topk', 100, type=int)
+    filter_cond = (request.args.get('filter') or '').strip()
+    if filter_cond:
+        filter_err = validate_filter_expression(filter_cond)
+        if filter_err:
+            return jsonify({'error': filter_err}), 400
 
     try:
         # 先获取集合维度信息
@@ -1163,7 +1897,10 @@ def fetch_docs(name):
         # 用随机向量查询获取文档
         collection = client.get(name)
         random_vector = [random.random() for _ in range(dimension)]
-        resp = collection.query(vector=random_vector, topk=topk, include_vector=True)
+        query_kwargs = {'topk': topk, 'include_vector': True}
+        if filter_cond:
+            query_kwargs['filter'] = filter_cond
+        resp = collection.query(vector=random_vector, **query_kwargs)
         ok, results = format_response(resp)
 
         if ok:
@@ -1171,7 +1908,12 @@ def fetch_docs(name):
             return safe_jsonify({
                 'docs': docs,
                 'dimension': dimension,
-                'count': len(docs)
+                'count': len(docs),
+                'topk': topk,
+                'sampled': True,
+                'sample_method': 'random_vector_topk',
+                'sample_note': ('随机采样（以随机向量取 TopK 近邻）：仅覆盖集合中的部分文档，'
+                                '每次刷新结果可能不同，不代表全量数据')
             })
         else:
             return jsonify({'error': results}), 400
@@ -1262,10 +2004,17 @@ def query_collection(name):
     doc_id = data.get('id')
     topk = data.get('topk', 10)
     filter_cond = data.get('filter')
+    if isinstance(filter_cond, str):
+        filter_cond = filter_cond.strip()
     include_vector = data.get('include_vector', True)
 
     if not vector and not doc_id:
         return jsonify({'error': '请提供 vector 或 id 参数'}), 400
+
+    if filter_cond:
+        filter_err = validate_filter_expression(filter_cond)
+        if filter_err:
+            return jsonify({'error': filter_err}), 400
 
     try:
         collection = client.get(name)
@@ -1300,6 +2049,10 @@ def query_collection(name):
 #  路由 — 向量可视化（PCA 降维）
 # ============================================================
 
+# 单次可视化最多拉取的向量数：同时约束查询开销与响应体大小
+MAX_VISUALIZE_TOPK = 500
+
+
 @app.route('/api/collections/<name>/visualize')
 def visualize_vectors(name):
     """获取向量 2D PCA 投影用于可视化"""
@@ -1311,6 +2064,7 @@ def visualize_vectors(name):
         return err
 
     topk = request.args.get('topk', 200, type=int)
+    topk = max(2, min(topk, MAX_VISUALIZE_TOPK))
 
     try:
         # 获取集合维度
@@ -1346,25 +2100,24 @@ def visualize_vectors(name):
         if len(vectors) < 2:
             return jsonify({'error': f'向量数量不足（{len(vectors)}），至少需要 2 个'}), 400
 
-        # PCA 降维至 2D
+        # PCA 降维至 2D：对 n×d 样本矩阵直接做 SVD，
+        # 避免 d×d 协方差矩阵与 O(d^3) 特征分解（d 可达 1536/3072）
         arr = np.array(vectors, dtype=float)
         mean = np.mean(arr, axis=0)
         centered = arr - mean
 
         n_features = centered.shape[1]
         if n_features > 1:
-            cov = np.cov(centered.T)
-            eigenvalues, eigenvectors = np.linalg.eigh(cov)
-            # 按特征值降序排列
-            idx = np.argsort(eigenvalues)[::-1]
-            top_2 = eigenvectors[:, idx[:2]]
-            projected = centered @ top_2
+            # centered = U · diag(S) · Vt，主成分得分 = U[:, :2] * S[:2]
+            u, s, _ = np.linalg.svd(centered, full_matrices=False)
+            projected = u[:, :2] * s[:2]
 
-            pos_var = eigenvalues[eigenvalues > 0]
-            total_var = float(np.sum(pos_var)) if len(pos_var) > 0 else 1.0
+            # 方差贡献 = S²；比例与协方差特征值一致
+            variances = s ** 2
+            total_var = float(np.sum(variances))
             explained_var = [
-                float(eigenvalues[idx[0]] / total_var * 100) if total_var > 0 else 0.0,
-                float(eigenvalues[idx[1]] / total_var * 100) if total_var > 0 else 0.0
+                float(variances[0] / total_var * 100) if total_var > 0 else 0.0,
+                float(variances[1] / total_var * 100) if total_var > 0 else 0.0
             ]
         else:
             projected = np.column_stack([centered[:, 0], np.zeros(len(centered))])
@@ -1423,12 +2176,9 @@ def check_update():
 
     try:
         data = fetch_latest_release()
+        latest_version = _normalize_tag(data.get('tag_name') or '').lstrip('vV')
     except Exception as e:
-        return jsonify({'error': f'检查更新失败，无法访问 GitHub：{e}'}), 502
-
-    latest_version = (data.get('tag_name') or '').strip().lstrip('vV')
-    if not latest_version:
-        return jsonify({'error': '检查更新失败：Release 信息异常'}), 502
+        return jsonify({'error': f'检查更新失败，无法访问更新源：{e}'}), 502
 
     return jsonify({
         'current_version': APP_VERSION,
@@ -1442,15 +2192,20 @@ def check_update():
 
 
 @app.route('/api/download_update', methods=['POST'])
+@require_local_request
 def download_update():
     """后台线程下载最新版安装包（仅 Windows 打包模式），进度经 /api/download_progress 查询"""
     if not can_auto_update():
         return jsonify({'error': '当前环境不支持自动更新（需 Windows 打包模式且目录可写）'}), 400
-    if UpdateDownload.status == 'downloading':
-        return jsonify({'ok': True})     # 已在下载中，直接返回
-    UpdateDownload.status = 'downloading'
-    UpdateDownload.progress = 0
-    UpdateDownload.error = None
+    with _update_lock:
+        if UpdateState.status in ('downloading', 'applying'):
+            return jsonify({'ok': True})     # 已在下载/安装中，直接返回
+        UpdateState.status = 'downloading'
+        UpdateState.progress = 0
+        UpdateState.error = None
+        UpdateState.version = None
+        UpdateState.sha256 = None
+        UpdateState.size = 0
     threading.Thread(target=_download_update_worker, daemon=True).start()
     return jsonify({'ok': True})
 
@@ -1459,53 +2214,72 @@ def download_update():
 def download_progress():
     """查询更新包下载进度"""
     return jsonify({
-        'status': UpdateDownload.status,
-        'progress': UpdateDownload.progress,
-        'error': UpdateDownload.error,
+        'status': UpdateState.status,
+        'progress': UpdateState.progress,
+        'error': UpdateState.error,
     })
 
 
 @app.route('/api/apply_update', methods=['POST'])
+@require_local_request
 def apply_update():
     """
-    用已下载的新版本替换当前 exe 并重启。
+    用已下载并通过校验的新版本替换当前 exe 并重启。
     Windows 允许重命名运行中的 exe（不允许覆盖），因此走三步交换：
     当前 exe -> .old；.new -> 当前 exe；拉起新进程后退出旧进程。
+    任何一步失败都必须把 .old 还原，避免安装目录里没有可执行文件。
     """
     if not _is_frozen_windows():
         return jsonify({'error': '当前环境不支持自动更新'}), 400
 
-    exe = os.path.abspath(sys.executable)
+    with _update_lock:
+        if UpdateState.status != 'downloaded':
+            return jsonify({'error': '当前没有已下载完成的更新包，请先下载'}), 400
+        UpdateState.status = 'applying'
+        UpdateState.error = None
+        target_version = UpdateState.version
+        expect_sha256 = UpdateState.sha256
+        expect_size = UpdateState.size
+
+    exe = _current_exe_path()
     new_exe = exe + '.new'
-    if not os.path.exists(new_exe):
-        return jsonify({'error': '新版本尚未下载完成'}), 400
+    old_exe = exe + '.old'
+
+    # 安装前复验，防止下载完成后文件被替换（TOCTOU）
+    try:
+        _verify_update_file(new_exe, expect_sha256, expect_size)
+    except UpdateError as e:
+        _remove_file(new_exe)
+        _set_update_state(status='error', error=str(e))
+        return jsonify({'error': str(e)}), 400
 
     try:
-        old_exe = exe + '.old'
-        if os.path.exists(old_exe):
-            os.remove(old_exe)
+        _remove_file(old_exe)
         os.rename(exe, old_exe)      # 运行中的 exe 可重命名
-        os.rename(new_exe, exe)
+        try:
+            os.rename(new_exe, exe)
+        except OSError:
+            os.rename(old_exe, exe)  # 回滚，保证 exe 始终存在
+            raise
     except OSError as e:
+        _set_update_state(status='error', error=str(e))
         return jsonify({'error': f'替换安装包失败（目录可能不可写或文件被占用）：{e}'}), 500
 
-    def _restart():
-        time.sleep(1.0)              # 先让本接口的响应送达前端
-        subprocess.Popen([exe, '--update-restart'])
-        os._exit(0)                  # 立即退出旧进程（释放 8899 端口）
-
-    threading.Thread(target=_restart, daemon=True).start()
-    return jsonify({'ok': True, 'version': APP_VERSION})
+    _schedule_restart(exe)
+    return jsonify({'ok': True, 'version': target_version})
 
 
 @app.route('/api/open_url', methods=['POST'])
+@require_local_request
 def open_url():
-    """用系统默认浏览器打开外部链接（pywebview 窗口内 JS 无法可靠跳转）"""
-    data = request.get_json(force=True)
-    url = (data.get('url') or '').strip()
-    # 仅放行 http(s) 链接
-    if not url.startswith(('http://', 'https://')):
-        return jsonify({'error': '非法链接'}), 400
+    """用系统默认浏览器打开项目仓库链接（pywebview 窗口内 JS 无法可靠跳转）"""
+    data = request.get_json(silent=True) or {}
+    url = str(data.get('url') or '').strip()
+    # 只允许项目仓库地址，避免被当成通用"打开任意链接"的入口
+    allowed_prefix = f'https://github.com/{GITHUB_REPO}'.lower()
+    normalized = url.lower()
+    if not (normalized == allowed_prefix or normalized.startswith(allowed_prefix + '/')):
+        return jsonify({'error': '仅允许打开项目仓库链接'}), 400
     webbrowser.open(url)
     return jsonify({'ok': True})
 
@@ -1514,11 +2288,40 @@ def open_url():
 # 启动 - pywebview 原生窗口
 # ============================================================
 
+def wait_for_port_free(port=8899, timeout=15):
+    """
+    等待 8899 端口空闲：更新重启时旧进程可能尚未完全退出。
+    用"能否连上"判断占用（Windows 下 SO_REUSEADDR 允许绑定已占用端口，不能作为判据）。
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=0.5):
+                time.sleep(0.5)      # 仍有服务在监听，继续等
+        except OSError:
+            return True
+    return False
+
+
 def start_flask():
-    """在后台线程启动 Flask 服务"""
+    """初始化配置存储后在后台线程启动 Flask 服务"""
+    init_config_storage()
+    if '--update-restart' in sys.argv:
+        wait_for_port_free()
     # 打包/桌面模式下必须关闭 debug 与 reloader，
     # reloader 会拉起子进程导致 PyInstaller 打包后闪退
     app.run(host='127.0.0.1', port=8899, debug=False)
+
+
+def init_config_storage():
+    """启动时初始化配置目录：首次启动把旧位置（exe/项目目录）的配置迁移过来"""
+    logging.basicConfig(
+        level=logging.INFO,
+        format='[%(asctime)s] %(levelname)s %(name)s: %(message)s',
+    )
+    os.makedirs(get_config_dir(), exist_ok=True)
+    migrate_legacy_config()
+    logger.info('配置文件目录：%s', get_config_dir())
 
 
 def wait_for_server(url, timeout=15):
@@ -1539,15 +2342,10 @@ if __name__ == '__main__':
     import threading
     import webview
 
-    # 自动更新重启场景：稍等旧进程退出、释放 8899 端口后再启动
-    if '--update-restart' in sys.argv:
-        time.sleep(2)
-
-    # 清理上次自动更新残留的 .old / .new 文件
+    # 启动阶段只清理未完成的下载残留，.old 备份等健康启动后再删
     cleanup_update_files()
 
     threading.Thread(target=start_flask, daemon=True).start()
-
     print()
     print('=' * 60)
     print('  DashVector 可视化工具（原生窗口模式）')
@@ -1563,6 +2361,8 @@ if __name__ == '__main__':
             height=820,
             min_size=(960, 640)
         )
+        # Flask 已就绪且窗口已创建，确认当前 exe 存在后才删除上一版本备份
+        cleanup_update_files(final=True)
         webview.start()
     else:
         print('Flask 服务启动失败，请检查端口 8899 是否被占用')
