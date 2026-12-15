@@ -405,6 +405,48 @@
             background: var(--secondary-light); color: var(--secondary);
         }
 
+        /* ---- 采样重放 / 复现参数 ---- */
+        .replay-bar {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+            padding: 10px 12px; margin-bottom: 12px;
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            background: var(--card-bg);
+            font-size: 12px; color: var(--text-secondary);
+        }
+        .replay-bar code {
+            padding: 1px 6px; border-radius: 4px;
+            background: var(--border-light); color: var(--text);
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        }
+        .replay-params {
+            flex: 1 1 260px; min-width: 180px;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 11px; padding: 6px 8px;
+        }
+
+        /* ---- 搜索历史 ---- */
+        .history-list { display: flex; flex-direction: column; gap: 8px; }
+        .history-item {
+            display: flex; align-items: flex-start; justify-content: space-between;
+            gap: 12px; padding: 10px 12px;
+            border: 1px solid var(--border-light); border-radius: var(--radius);
+        }
+        .history-main { min-width: 0; font-size: 12px; line-height: 1.7; }
+        .history-main code {
+            padding: 1px 5px; border-radius: 4px;
+            background: var(--border-light); color: var(--text);
+        }
+        .history-sub {
+            color: var(--text-muted);
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+            max-width: 640px;
+        }
+        .history-actions {
+            display: flex; align-items: center; gap: 6px; flex: none;
+        }
+        .history-time { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+
         /* ---- 模态框 ---- */
         .modal-overlay {
             position: fixed; inset: 0; background: rgba(0,0,0,0.4);
@@ -905,6 +947,9 @@ const state = {
     filterFieldOptions: {},   // 各构造器的字段名候选
     searchResults: [],
     searchSampleMeta: null,   // /query 返回的统一采样元信息
+    searchHistory: [],        // 最近 20 条查询（init 时从 localStorage 加载）
+    lastSearchRequest: null,  // 最近一次成功搜索的请求参数（用于复制复现参数）
+    pendingSimilar: null,     // 从文档/结果跳转到搜索页时待填充的 ID+向量
     visualizeSampleMeta: null, // /visualize 返回的统一采样元信息
     charts: {}
 };
@@ -2272,10 +2317,368 @@ function samplingMetaHtml(meta) {
                 <strong>${sampled ? '随机采样结果，非全量列表。' : '精确检索结果（非随机采样）。'}</strong>
                 <div style="margin-top:4px">${escapeHtml(parts.join(' · '))}</div>
                 <div style="margin-top:4px">${sampled
-                    ? '仅覆盖集合中的部分文档；TopK 与过滤条件保持不变时刷新仍会重新采样。'
+                    ? '仅覆盖集合中的部分文档；固定当前 seed 可重放同一批数据。'
                     : '结果来自指定向量 / ID 的精确 TopK 查询。'}</div>
             </div>
         </div>`;
+}
+
+// ================================================================
+//  采样复现：seed 回放 + 可复制的复现参数
+// ================================================================
+function buildReplayParams(meta, source) {
+    const collection = (meta && meta.collection) || state.selectedCollection || '';
+    if (source === 'search') {
+        const request = state.lastSearchRequest || {};
+        const payload = {
+            endpoint: `POST /api/collections/${collection}/query`,
+            method: 'exact_query',
+            topk: meta.topk ?? null,
+            filter: meta.filter || null,
+            seed: meta.seed ?? null
+        };
+        if (request.id) payload.id = request.id;
+        if (Array.isArray(request.vector)) payload.vector = request.vector;
+        return JSON.stringify(payload);
+    }
+    const params = new URLSearchParams();
+    if (meta.topk !== null && meta.topk !== undefined) params.set('topk', String(meta.topk));
+    if (meta.seed !== null && meta.seed !== undefined) params.set('seed', String(meta.seed));
+    if (meta.filter) params.set('filter', meta.filter);
+    const path = source === 'visualize' ? 'visualize' : 'docs';
+    const qs = params.toString();
+    return `GET /api/collections/${collection}/${path}${qs ? '?' + qs : ''}`;
+}
+
+function replayBarHtml(meta, source) {
+    if (!meta || meta.seed === null || meta.seed === undefined) return '';
+    const params = buildReplayParams(meta, source);
+    return `
+        <div class="replay-bar">
+            <span>当前 seed：<code>${escapeHtml(String(meta.seed))}</code></span>
+            <button class="btn btn-secondary btn-sm" onclick="replayView('${source}')">重放本次采样</button>
+            <button class="btn btn-secondary btn-sm" data-replay="${escapeAttr(params)}" onclick="copyReplayParams(this)">复制复现参数</button>
+            <input class="form-input replay-params" readonly value="${escapeAttr(params)}" onclick="this.select()">
+        </div>`;
+}
+
+async function copyText(text) {
+    try {
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(text);
+        } else {
+            const area = document.createElement('textarea');
+            area.value = text;
+            area.style.position = 'fixed';
+            area.style.opacity = '0';
+            document.body.appendChild(area);
+            area.select();
+            document.execCommand('copy');
+            area.remove();
+        }
+        showToast('复现参数已复制', 'success');
+    } catch (e) {
+        showToast('复制失败: ' + e.message, 'error');
+    }
+}
+
+function copyReplayParams(btn) {
+    copyText(btn.dataset.replay || '');
+}
+
+function replayView(source) {
+    const meta = source === 'documents' ? state.documentSampleMeta
+        : source === 'visualize' ? state.visualizeSampleMeta
+        : state.searchSampleMeta;
+    if (!meta || meta.seed === null || meta.seed === undefined) {
+        showToast('当前结果没有可用的 seed', 'error');
+        return;
+    }
+    if (source === 'documents') {
+        state.documentsFilter = meta.filter || '';
+        const topkSelect = document.getElementById('doc-topk');
+        if (topkSelect && meta.topk) topkSelect.value = String(meta.topk);
+        loadDocuments(meta.seed, meta.topk);
+    } else if (source === 'visualize') {
+        const topkSelect = document.getElementById('viz-topk');
+        if (topkSelect && meta.topk) topkSelect.value = String(meta.topk);
+        loadVisualization(meta.seed, meta.topk);
+    } else {
+        const seedInput = document.getElementById('search-seed');
+        if (seedInput) seedInput.value = String(meta.seed);
+        performSearch();
+    }
+}
+
+// ================================================================
+//  导出当前视图（前端回传当前这批 docs，后端只打包，不重新采样）
+// ================================================================
+async function exportCurrentView(source) {
+    const isDocs = source === 'documents';
+    const docs = isDocs ? state.documents : state.searchResults;
+    const meta = isDocs ? state.documentSampleMeta : state.searchSampleMeta;
+    if (!Array.isArray(docs) || !docs.length) {
+        showToast('当前视图没有可导出的数据', 'error');
+        return;
+    }
+    const toggle = document.getElementById(isDocs ? 'doc-export-vector' : 'search-export-vector');
+    const includeVector = !!(toggle && toggle.checked);
+
+    try {
+        const resp = await fetch(
+            API_BASE + `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs/export`,
+            {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-DVM-Client': '1' },
+                body: JSON.stringify({
+                    docs,
+                    meta: meta || {},
+                    include_vector: includeVector,
+                    format: 'jsonl',
+                    source
+                })
+            }
+        );
+        if (!resp.ok) {
+            let message = '导出失败';
+            try { const err = await resp.json(); message = err.error || message; } catch (e) { /* 非 JSON 响应 */ }
+            throw new Error(message);
+        }
+        const blob = await resp.blob();
+        const disposition = resp.headers.get('Content-Disposition') || '';
+        const match = /filename="?([^\";]+)"?/.exec(disposition);
+        const filename = match ? match[1] : `dashvector-export-${state.selectedCollection}.zip`;
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(`已导出 ${docs.length} 条文档${includeVector ? '（含向量）' : ''}`, 'success');
+    } catch (e) {
+        showToast('导出失败: ' + e.message, 'error');
+    }
+}
+
+// ================================================================
+//  搜索历史（localStorage，最近 20 条，可一键带 seed 重放）
+// ================================================================
+const SEARCH_HISTORY_KEY = 'dvm.searchHistory.v1';
+const SEARCH_HISTORY_LIMIT = 20;
+
+function loadSearchHistory() {
+    try {
+        const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed.slice(0, SEARCH_HISTORY_LIMIT) : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+function persistSearchHistory() {
+    const items = state.searchHistory.slice(0, SEARCH_HISTORY_LIMIT);
+    try {
+        localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(items));
+    } catch (e) {
+        // 向量占满配额时退化为不保存向量，历史仍能重放 ID / 文本 / seed
+        try {
+            localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(
+                items.map(item => ({ ...item, vector: null }))
+            ));
+        } catch (e2) { /* 隐私模式等不可写场景：只保留内存态 */ }
+    }
+}
+
+function searchHistorySignature(item) {
+    return JSON.stringify([
+        item.collection, item.mode, item.topk, item.filter,
+        item.seed, item.id, item.text
+    ]);
+}
+
+function addSearchHistory(entry) {
+    const signature = searchHistorySignature(entry);
+    const rest = state.searchHistory.filter(item => searchHistorySignature(item) !== signature);
+    state.searchHistory = [entry, ...rest].slice(0, SEARCH_HISTORY_LIMIT);
+    persistSearchHistory();
+    renderSearchHistory();
+}
+
+async function clearSearchHistory() {
+    const ok = await showConfirm({
+        title: '清空查询历史',
+        message: '确定清空本地保存的最近 20 条查询记录吗？',
+        confirmText: '清空'
+    });
+    if (!ok) return;
+    state.searchHistory = [];
+    try { localStorage.removeItem(SEARCH_HISTORY_KEY); } catch (e) { /* 忽略 */ }
+    renderSearchHistory();
+    showToast('查询历史已清空', 'success');
+}
+
+function removeSearchHistory(index) {
+    state.searchHistory.splice(index, 1);
+    persistSearchHistory();
+    renderSearchHistory();
+}
+
+function renderSearchHistory() {
+    const el = document.getElementById('search-history');
+    if (!el) return;
+    const items = state.searchHistory || [];
+    if (!items.length) {
+        el.innerHTML = `
+            <div class="empty-state" style="padding:24px">
+                <div class="empty-state-icon">🕘</div>
+                <div class="empty-state-title">暂无查询历史</div>
+                <div class="empty-state-desc">搜索成功后会自动记录最近 20 条，可一键带 seed 重放</div>
+            </div>`;
+        return;
+    }
+
+    const modeLabels = { vector: '按向量', id: '按 ID', text: '按文本' };
+    el.innerHTML = `<div class="history-list">${items.map((item, i) => {
+        const mode = item.mode || 'vector';
+        const seedPart = item.seed !== null && item.seed !== undefined
+            ? ` · seed ${escapeHtml(String(item.seed))}` : '';
+        let target = '';
+        if (mode === 'id') {
+            target = `ID: ${escapeHtml(item.id || '')}`;
+        } else if (mode === 'text') {
+            target = `文本: ${escapeHtml(truncate(item.text || '', 40))}`;
+        } else {
+            const preview = Array.isArray(item.vector)
+                ? item.vector.slice(0, 4).map(v => Number(v).toFixed(3)).join(', ')
+                : '';
+            target = `向量: [${escapeHtml(preview)}${item.vector && item.vector.length > 4 ? ' …' : ''}]`;
+        }
+        return `
+            <div class="history-item">
+                <div class="history-main">
+                    <div>
+                        <span class="tag tag-blue">${escapeHtml(modeLabels[mode] || mode)}</span>
+                        <code>${escapeHtml(item.collection || '')}</code>
+                        · TopK ${escapeHtml(String(item.topk ?? ''))}${seedPart}
+                    </div>
+                    <div class="history-sub">${target}${item.filter ? ` · 过滤 ${escapeHtml(item.filter)}` : ''}</div>
+                </div>
+                <div class="history-actions">
+                    <span class="history-time">${escapeHtml(item.ts ? new Date(item.ts).toLocaleString() : '')}</span>
+                    <button class="btn btn-secondary btn-sm" onclick="replaySearch(${i})">重放</button>
+                    <button class="btn btn-ghost btn-sm" onclick="removeSearchHistory(${i})">删除</button>
+                </div>
+            </div>`;
+    }).join('')}</div>`;
+}
+
+async function replaySearch(index) {
+    const item = state.searchHistory[index];
+    if (!item) return;
+    if (item.collection && item.collection !== state.selectedCollection) {
+        await selectCollection(item.collection);
+    }
+    switchTab('search');
+    const modeEl = document.getElementById('search-mode');
+    if (!modeEl) return;
+    modeEl.value = item.mode || 'vector';
+    toggleSearchMode();
+    const topkEl = document.getElementById('search-topk');
+    if (topkEl) topkEl.value = String(item.topk || 10);
+    const filterEl = document.getElementById('search-filter');
+    if (filterEl) filterEl.value = item.filter || '';
+    const seedEl = document.getElementById('search-seed');
+    if (seedEl) seedEl.value = item.seed !== null && item.seed !== undefined ? String(item.seed) : '';
+
+    if (item.mode === 'id') {
+        const idEl = document.getElementById('search-id');
+        if (idEl) idEl.value = item.id || '';
+    } else if (item.mode === 'text') {
+        const textEl = document.getElementById('search-text');
+        if (textEl) textEl.value = item.text || '';
+        const modelEl = document.getElementById('search-embedding-model');
+        if (modelEl && item.embeddingModel) modelEl.value = item.embeddingModel;
+    } else {
+        const vectorEl = document.getElementById('search-vector');
+        if (vectorEl) vectorEl.value = Array.isArray(item.vector) ? JSON.stringify(item.vector) : '';
+    }
+    await performSearch();
+}
+
+// ================================================================
+//  查看相似 TopK：带当前文档 ID + 向量跳到搜索页
+// ================================================================
+async function fetchDocVectorById(id) {
+    try {
+        const data = await apiCall(
+            'POST',
+            `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs/by_ids`,
+            { ids: [id], include_vector: true }
+        );
+        const found = data.found || [];
+        if (found.length && Array.isArray(found[0].vector) && found[0].vector.length) {
+            return found[0].vector;
+        }
+        // 区分「文档不存在」与「存在但没有向量」
+        if ((data.not_found || []).includes(id)) {
+            showToast(`文档 ${id} 不存在（not_found），可能已被删除`, 'error');
+        } else {
+            showToast(`文档 ${id} 存在，但未返回向量数据`, 'error');
+        }
+        return null;
+    } catch (e) {
+        showToast('按 ID 取回文档失败: ' + e.message, 'error');
+        return null;
+    }
+}
+
+function openSimilarInSearch(id, vector) {
+    state.pendingSimilar = { id, vector, topk: 10 };
+    switchTab('search');
+    showToast(`已带出文档 ${id} 的向量，确认参数后点击搜索`, 'info');
+}
+
+async function viewSimilarFromDocs(index) {
+    const doc = state.documents[index];
+    if (!doc) return;
+    let vector = doc.vector || doc.values || [];
+    if (!Array.isArray(vector) || !vector.length) {
+        vector = await fetchDocVectorById(doc.id);
+    }
+    if (!vector || !vector.length) return;
+    openSimilarInSearch(doc.id, vector);
+}
+
+async function viewSimilarFromSearch(index) {
+    const result = state.searchResults[index];
+    if (!result) return;
+    let vector = result.vector || result.values || [];
+    if (!Array.isArray(vector) || !vector.length) {
+        vector = await fetchDocVectorById(result.id);
+    }
+    if (!vector || !vector.length) return;
+    openSimilarInSearch(result.id, vector);
+}
+
+function applySimilarParams(pending) {
+    const modeEl = document.getElementById('search-mode');
+    if (!modeEl) return;
+    modeEl.value = 'vector';
+    toggleSearchMode();
+    const vectorEl = document.getElementById('search-vector');
+    if (vectorEl) vectorEl.value = JSON.stringify(pending.vector);
+    const idEl = document.getElementById('search-id');
+    if (idEl) idEl.value = pending.id || '';
+    const topkEl = document.getElementById('search-topk');
+    if (topkEl) topkEl.value = String(pending.topk || 10);
+    const note = document.getElementById('similar-source-note');
+    if (note) {
+        note.textContent = `来源文档：${pending.id}（已填入其向量，可调整 TopK / 过滤后搜索）`;
+        note.style.display = 'block';
+    }
 }
 
 // ================================================================
@@ -2304,6 +2707,10 @@ async function renderDocuments() {
                         <option value="500">500</option>
                     </select>
                     <button class="btn btn-secondary btn-sm" style="margin-left:8px" onclick="loadDocuments()">刷新</button>
+                    <label style="font-size:12px;color:var(--text-secondary);margin-left:12px">
+                        <input type="checkbox" id="doc-export-vector"> 含向量
+                    </label>
+                    <button class="btn btn-secondary btn-sm" style="margin-left:8px" onclick="exportCurrentView('documents')">导出本页</button>
                 </div>
             </div>
             <div class="card-body" id="doc-content">
@@ -2315,9 +2722,9 @@ async function renderDocuments() {
     await loadDocuments();
 }
 
-async function loadDocuments() {
+async function loadDocuments(seed, topkOverride) {
     const topkSelect = document.getElementById('doc-topk');
-    const topk = topkSelect ? parseInt(topkSelect.value) : 100;
+    const topk = topkOverride || (topkSelect ? parseInt(topkSelect.value) : 100) || 100;
     const content = document.getElementById('doc-content');
     if (!content) return;
 
@@ -2325,8 +2732,10 @@ async function loadDocuments() {
     content.innerHTML = '<div style="text-align:center;padding:40px"><div class="spinner" style="margin:0 auto"></div><p style="margin-top:12px;color:var(--text-muted)">加载文档中...</p></div>';
 
     try {
-        const query = `topk=${topk}${filterExpr ? `&filter=${encodeURIComponent(filterExpr)}` : ''}`;
-        const data = await apiCall('GET', `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs?${query}`);
+        const params = new URLSearchParams({ topk: String(topk) });
+        if (filterExpr) params.set('filter', filterExpr);
+        if (seed !== undefined && seed !== null && seed !== '') params.set('seed', String(seed));
+        const data = await apiCall('GET', `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs?${params.toString()}`);
         state.documents = data.docs || [];
         state.documentDimension = data.dimension || 128;
         state.documentSampleMeta = data;
@@ -2343,7 +2752,7 @@ function renderDocumentTable() {
     const meta = state.documentSampleMeta || {};
 
     if (state.documents.length === 0) {
-        content.innerHTML = samplingMetaHtml(meta) + renderDocsEmptyState(meta);
+        content.innerHTML = samplingMetaHtml(meta) + replayBarHtml(meta, 'documents') + renderDocsEmptyState(meta);
         return;
     }
 
@@ -2359,6 +2768,7 @@ function renderDocumentTable() {
     const filterExpr = (state.documentsFilter || '').trim();
     content.innerHTML = `
         ${samplingMetaHtml(meta)}
+        ${replayBarHtml(meta, 'documents')}
         <p style="margin-bottom:12px;font-size:13px;color:var(--text-secondary)">
             ${meta.sampled
                 ? `本次采样 <strong>${state.documents.length}</strong> 条文档（非全量）`
@@ -2388,6 +2798,7 @@ function renderDocumentTable() {
                                 <td>
                                     <div class="row-actions">
                                         <button class="btn btn-secondary btn-sm" onclick="toggleDocDetail(${i})">详情</button>
+                                        <button class="btn btn-secondary btn-sm" onclick="viewSimilarFromDocs(${i})">查看相似 TopK</button>
                                         <button class="btn btn-danger btn-sm" onclick="deleteDoc('${escapeHtml(id)}')">删除</button>
                                     </div>
                                 </td>
@@ -2490,6 +2901,7 @@ function renderSearch() {
                         <div class="form-hint">
                             <button class="btn btn-secondary btn-sm" onclick="generateRandomVector()">生成随机向量</button>
                         </div>
+                        <div class="form-hint" id="similar-source-note" style="display:none"></div>
                     </div>
 
                     <div class="form-group" id="search-id-group" style="display:none">
@@ -2516,6 +2928,12 @@ function renderSearch() {
                     </div>
 
                     <div class="form-group">
+                        <label class="form-label">采样 Seed（可选）</label>
+                        <input type="number" class="form-input" id="search-seed" placeholder="留空由服务端生成">
+                        <div class="form-hint">用于记住/重放本次查询；精确检索本身不受 seed 影响</div>
+                    </div>
+
+                    <div class="form-group">
                         <label class="form-label">过滤条件 (可选)</label>
                         <input type="text" class="form-input" id="search-filter" placeholder='如: age > 18 and category = "news"'>
                         <div class="form-hint">可直接手写 DashVector 过滤表达式，也可用下方构造器生成</div>
@@ -2538,7 +2956,13 @@ function renderSearch() {
             <div class="card">
                 <div class="card-header">
                     <span class="card-title">搜索结果</span>
-                    <span id="result-count" style="font-size:13px;color:var(--text-muted)"></span>
+                    <div style="display:flex;align-items:center;gap:10px">
+                        <span id="result-count" style="font-size:13px;color:var(--text-muted)"></span>
+                        <label style="font-size:12px;color:var(--text-secondary)">
+                            <input type="checkbox" id="search-export-vector"> 含向量
+                        </label>
+                        <button class="btn btn-secondary btn-sm" onclick="exportCurrentView('search')">导出结果</button>
+                    </div>
                 </div>
                 <div class="card-body" id="search-results">
                     <div class="empty-state">
@@ -2548,9 +2972,23 @@ function renderSearch() {
                 </div>
             </div>
         </div>
+
+        <div class="card" style="margin-top:16px">
+            <div class="card-header">
+                <span class="card-title">最近查询（最多 20 条）</span>
+                <button class="btn btn-ghost btn-sm" onclick="clearSearchHistory()">清空历史</button>
+            </div>
+            <div class="card-body" id="search-history"></div>
+        </div>
     `;
     renderFilterBuilder('search');
     setFilterFieldOptions('search', searchFieldKeys());
+    renderSearchHistory();
+    if (state.pendingSimilar) {
+        const pending = state.pendingSimilar;
+        state.pendingSimilar = null;
+        applySimilarParams(pending);
+    }
 }
 
 function toggleSearchMode() {
@@ -2573,8 +3011,16 @@ async function performSearch() {
     const filter = document.getElementById('search-filter').value.trim();
     const includeVector = document.getElementById('search-include-vector').checked;
     const resultsEl = document.getElementById('search-results');
+    const seedInput = document.getElementById('search-seed');
+    const seedRaw = seedInput ? seedInput.value.trim() : '';
+    let searchText = '';
+    let embeddingModel = '';
 
     let body = { topk, filter: filter || undefined, include_vector: includeVector };
+    if (seedRaw) {
+        // 纯数字转成整数；非法值原样提交，由后端返回 400 并提示
+        body.seed = /^\d+$/.test(seedRaw) ? parseInt(seedRaw, 10) : seedRaw;
+    }
 
     if (mode === 'vector') {
         let vecStr = document.getElementById('search-vector').value.trim();
@@ -2585,17 +3031,17 @@ async function performSearch() {
         body.id = document.getElementById('search-id').value.trim();
         if (!body.id) { showToast('请输入文档 ID', 'error'); return; }
     } else if (mode === 'text') {
-        const text = document.getElementById('search-text').value.trim();
-        if (!text) { showToast('请输入搜索文本', 'error'); return; }
+        searchText = document.getElementById('search-text').value.trim();
+        if (!searchText) { showToast('请输入搜索文本', 'error'); return; }
         const modelSelect = document.getElementById('search-embedding-model');
-        const modelName = modelSelect ? modelSelect.value : '';
-        if (!modelName) { showToast('请先在左侧边栏添加 Embedding 模型', 'error'); return; }
+        embeddingModel = modelSelect ? modelSelect.value : '';
+        if (!embeddingModel) { showToast('请先在左侧边栏添加 Embedding 模型', 'error'); return; }
         // 先用所选模型将文本转为向量再按向量查询；
         // 传入 collection 使后端自动检测集合维度并调整模型输出维度
         showLoading('文本向量化中...');
         try {
-            const emb = await apiCall('POST', `/api/embeddings/${encodeURIComponent(modelName)}/embed`, {
-                text,
+            const emb = await apiCall('POST', `/api/embeddings/${encodeURIComponent(embeddingModel)}/embed`, {
+                text: searchText,
                 collection: state.selectedCollection
             });
             body.vector = emb.vector;
@@ -2611,7 +3057,29 @@ async function performSearch() {
         const data = await apiCall('POST', `/api/collections/${encodeURIComponent(state.selectedCollection)}/query`, body);
         state.searchResults = data.results || [];
         state.searchSampleMeta = data;
+        state.lastSearchRequest = {
+            mode,
+            topk: data.topk ?? topk,
+            filter: data.filter || '',
+            seed: data.seed,
+            id: body.id || null,
+            vector: Array.isArray(body.vector) ? body.vector : null,
+            text: mode === 'text' ? searchText : null
+        };
         renderSearchResults();
+        addSearchHistory({
+            collection: data.collection || state.selectedCollection,
+            mode,
+            topk: data.topk ?? topk,
+            filter: data.filter || '',
+            seed: data.seed,
+            include_vector: includeVector,
+            id: body.id || null,
+            text: mode === 'text' ? searchText : null,
+            embeddingModel: mode === 'text' ? embeddingModel : '',
+            vector: Array.isArray(body.vector) ? body.vector : null,
+            ts: Date.now()
+        });
     } catch (e) {
         resultsEl.innerHTML = `<div class="empty-state"><div class="empty-state-icon">⚠</div><div class="empty-state-title">搜索失败</div><div class="empty-state-desc">${escapeHtml(e.message)}</div></div>`;
         showToast('搜索失败: ' + e.message, 'error');
@@ -2630,7 +3098,7 @@ function renderSearchResults() {
         const emptyCopy = meta.filter
             ? { icon: '🔎', title: '过滤条件没有匹配的文档', desc: '可调整或清空过滤条件后重新搜索。' }
             : { icon: '📭', title: '没有匹配的文档', desc: '集合中可能没有可检索的文档，或查询条件过于严格。' };
-        resultsEl.innerHTML = samplingMetaHtml(meta) + `
+        resultsEl.innerHTML = samplingMetaHtml(meta) + replayBarHtml(meta, 'search') + `
             <div class="empty-state">
                 <div class="empty-state-icon">${emptyCopy.icon}</div>
                 <div class="empty-state-title">${emptyCopy.title}</div>
@@ -2652,6 +3120,7 @@ function renderSearchResults() {
 
     resultsEl.innerHTML = `
         ${samplingMetaHtml(meta)}
+        ${replayBarHtml(meta, 'search')}
         <div class="table-wrap" style="margin-bottom:16px">
             <table class="data-table">
                 <thead>
@@ -2683,7 +3152,12 @@ function renderSearchResults() {
                                     </div>
                                 </td>
                                 ${fieldList.map(k => `<td>${escapeHtml(truncate(fields[k], 25))}</td>`).join('')}
-                                <td><button class="btn btn-secondary btn-sm" onclick='showDocDetail(${JSON.stringify({id, score, fields, vec}).replace(/'/g,"&#39;")})'>详情</button></td>
+                                <td>
+                                    <div class="row-actions">
+                                        <button class="btn btn-secondary btn-sm" onclick='showDocDetail(${JSON.stringify({id, score, fields, vec}).replace(/'/g,"&#39;")})'>详情</button>
+                                        <button class="btn btn-secondary btn-sm" onclick="viewSimilarFromSearch(${i})">查看相似 TopK</button>
+                                    </div>
+                                </td>
                             </tr>`;
                     }).join('')}
                 </tbody>
@@ -2794,16 +3268,18 @@ function renderVisualize() {
     `;
 }
 
-async function loadVisualization() {
+async function loadVisualization(seed, topkOverride) {
     const topkSelect = document.getElementById('viz-topk');
-    const topk = topkSelect ? parseInt(topkSelect.value) : 200;
+    const topk = topkOverride || (topkSelect ? parseInt(topkSelect.value) : 200) || 200;
     const content = document.getElementById('viz-content');
 
     content.innerHTML = '<div style="text-align:center;padding:40px"><div class="spinner" style="margin:0 auto"></div><p style="margin-top:12px;color:var(--text-muted)">正在降维计算...</p></div>';
     showLoading('PCA 降维中...');
 
     try {
-        const data = await apiCall('GET', `/api/collections/${encodeURIComponent(state.selectedCollection)}/visualize?topk=${topk}`);
+        const params = new URLSearchParams({ topk: String(topk) });
+        if (seed !== undefined && seed !== null && seed !== '') params.set('seed', String(seed));
+        const data = await apiCall('GET', `/api/collections/${encodeURIComponent(state.selectedCollection)}/visualize?${params.toString()}`);
         state.visualizeSampleMeta = data;
         renderScatterPlot(data);
     } catch (e) {
@@ -2822,12 +3298,13 @@ function renderScatterPlot(data) {
     const meta = state.visualizeSampleMeta || {};
 
     if (points.length === 0) {
-        content.innerHTML = samplingMetaHtml(meta) + '<div class="empty-state"><div class="empty-state-icon">📭</div><div class="empty-state-title">无数据</div></div>';
+        content.innerHTML = samplingMetaHtml(meta) + replayBarHtml(meta, 'visualize') + '<div class="empty-state"><div class="empty-state-icon">📭</div><div class="empty-state-title">无数据</div></div>';
         return;
     }
 
     content.innerHTML = `
         ${samplingMetaHtml(meta)}
+        ${replayBarHtml(meta, 'visualize')}
         <div class="stat-grid" style="margin-bottom:16px">
             <div class="stat-card">
                 <div class="stat-label">原始维度</div>
@@ -3091,6 +3568,8 @@ async function insertDocument() {
 //  初始化
 // ================================================================
 function init() {
+    // 加载本地查询历史（最近 20 条）
+    state.searchHistory = loadSearchHistory();
     // 添加连接
     document.getElementById('add-connection-btn').onclick = () => { resetConnectModal(); showModal('connect-modal'); };
     document.getElementById('modal-save-btn').onclick = saveConnection;

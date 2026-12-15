@@ -8,6 +8,7 @@ DashVector 可视化工具 — Flask 后端
 import functools
 import hashlib
 import html as html_lib
+import io
 import json
 import logging
 import math
@@ -28,7 +29,9 @@ import urllib.parse
 import urllib.request
 import webbrowser
 import xml.etree.ElementTree as ET
-from flask import Flask, request, jsonify, render_template
+import zipfile
+from datetime import datetime
+from flask import Flask, request, jsonify, render_template, send_file
 
 # 尝试导入 numpy（用于 PCA 降维可视化）
 try:
@@ -1877,6 +1880,211 @@ def clamp_sample_topk(raw_topk, default=100, minimum=1):
     return max(minimum, min(value, SAMPLE_TOPK_LIMIT))
 
 
+# numpy.random.RandomState 接受的 seed 范围（uint32）
+SEED_MIN = 0
+SEED_MAX = 2 ** 32 - 1
+# 导出包单次最多容纳的文档数，避免把超大视图打进内存
+EXPORT_MAX_DOCS = 10000
+
+
+def generate_sample_seed():
+    """服务端补一个 seed，保证任何采样响应都带可重放的值。"""
+    return random.SystemRandom().randint(SEED_MIN, SEED_MAX)
+
+
+def parse_sample_seed(raw):
+    """
+    解析请求里的 seed。
+
+    缺省（None / 空字符串）时生成新 seed；
+    非整数、布尔值或超出 [0, 2^32-1] 的取值一律返回错误，由路由转成 400，
+    不做静默收敛 —— 调用方显式传错值时，悄悄换一个 seed 会破坏"可复现"的预期。
+    返回 (seed, error_message)，两者必有其一为 None。
+    """
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return generate_sample_seed(), None
+
+    message = f'seed 必须是 {SEED_MIN} 到 {SEED_MAX} 之间的整数'
+    if isinstance(raw, bool):
+        return None, message
+    if isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, float):
+        if not raw.is_integer():
+            return None, message
+        value = int(raw)
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not re.fullmatch(r'[+-]?\d+', text):
+            return None, message
+        value = int(text)
+    else:
+        return None, message
+
+    if value < SEED_MIN or value > SEED_MAX:
+        return None, message
+    return value, None
+
+
+def build_sample_vector(dimension, seed):
+    """
+    按 (dimension, seed) 生成确定的随机中心向量。
+
+    优先用 numpy.random.RandomState(seed)，同一 seed/维度逐位一致；
+    numpy 不可用时退回 stdlib random.Random(seed)（同进程内同样确定）。
+    """
+    if NUMPY_AVAILABLE:
+        rng = np.random.RandomState(int(seed))
+        return [float(v) for v in rng.random_sample(dimension)]
+    rng = random.Random(int(seed))
+    return [rng.random() for _ in range(dimension)]
+
+
+def normalize_doc_ids(raw_ids, limit=200):
+    """
+    校验按 ID 取回的入参：允许单个字符串或字符串/整数列表，
+    去重并保持请求顺序。返回 (ids, error_message)。
+    """
+    if isinstance(raw_ids, (str, int)) and not isinstance(raw_ids, bool):
+        raw_ids = [raw_ids]
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return None, 'ids 不能为空'
+
+    ids, seen = [], set()
+    for raw in raw_ids:
+        if isinstance(raw, bool) or not isinstance(raw, (str, int)):
+            return None, 'ids 只能是字符串'
+        doc_id = str(raw).strip()
+        if not doc_id:
+            return None, 'ids 不能包含空 ID'
+        if len(doc_id) > 512:
+            return None, '单个 ID 长度不能超过 512'
+        if doc_id in seen:
+            continue
+        seen.add(doc_id)
+        ids.append(doc_id)
+
+    if len(ids) > limit:
+        return None, f'单次最多按 ID 取回 {limit} 条文档'
+    return ids, None
+
+
+def fetch_docs_by_ids(collection, ids, include_vector=True):
+    """
+    按 ID 精确取回文档。
+
+    SDK 1.0.21/1.0.23 的 Collection 提供批量 fetch(ids)，直接使用；
+    若运行环境没有 fetch，则退回 query(id, topk=1)，并校验返回 id 是否
+    等于请求 id（query 返回的是近邻，不能默认首条就是目标文档）。
+
+    返回 (found, not_found)：found 按请求顺序排列；未命中的 ID 单独列出，
+    由路由透传为 not_found 列表，避免与"命中但 fields 为空"混淆。
+    """
+    docs_by_id = {}
+    fetch = getattr(collection, 'fetch', None)
+    if callable(fetch):
+        ok, output = format_response(fetch(ids))
+        if not ok:
+            raise RuntimeError(str(output))
+        items = output if isinstance(output, list) else ([output] if output else [])
+        for item in items:
+            item = doc_to_dict(item)
+            if isinstance(item, dict) and item.get('id') is not None:
+                docs_by_id[str(item['id'])] = item
+    else:
+        for doc_id in ids:
+            ok, output = format_response(
+                collection.query(id=doc_id, topk=1, include_vector=include_vector)
+            )
+            if not ok or not isinstance(output, list) or not output:
+                continue
+            item = doc_to_dict(output[0])
+            if isinstance(item, dict) and str(item.get('id')) == doc_id:
+                docs_by_id[doc_id] = item
+
+    found, not_found = [], []
+    for doc_id in ids:
+        item = docs_by_id.get(doc_id)
+        if item is None:
+            not_found.append(doc_id)
+            continue
+        if not include_vector:
+            item.pop('vector', None)
+        found.append(item)
+    return found, not_found
+
+
+def normalize_export_doc(doc, include_vector=False):
+    """把一条视图数据收敛成导出用的最小结构，向量按开关决定是否保留。"""
+    if not isinstance(doc, dict):
+        return None
+    row = {
+        'id': doc.get('id'),
+        'fields': doc.get('fields') if isinstance(doc.get('fields'), dict) else {},
+    }
+    if doc.get('score') is not None:
+        row['score'] = doc.get('score')
+    if include_vector:
+        row['vector'] = doc.get('vector')
+    return row
+
+
+def build_export_bundle(docs, meta, include_vector=False, fmt='jsonl',
+                        collection_name=None, exported_at=None):
+    """
+    把当前视图的数据打包成 zip 字节流。
+
+    目录结构（扁平）：
+        export.zip
+        ├── docs.jsonl   # 每行一个文档（id / fields / score / 可选 vector）
+        └── meta.json    # 采样与导出元信息，不混入数据文件
+
+    数据完全来自调用方传入的 docs（即用户当前看到的同一批数据），
+    服务端不会重新采样，保证"导出内容 == 当前视图"。
+    """
+    if fmt != 'jsonl':
+        raise ValueError(f'不支持的导出格式: {fmt}')
+    if not isinstance(docs, list):
+        raise ValueError('docs 必须是数组')
+    if len(docs) > EXPORT_MAX_DOCS:
+        raise ValueError(f'单次最多导出 {EXPORT_MAX_DOCS} 条文档')
+
+    rows = [row for row in (
+        normalize_export_doc(doc, include_vector=include_vector) for doc in docs
+    ) if row is not None]
+    if len(rows) != len(docs):
+        raise ValueError('docs 中存在无法序列化的条目')
+
+    meta = meta if isinstance(meta, dict) else {}
+    manifest = {
+        'collection': collection_name or meta.get('collection'),
+        'topk': meta.get('topk'),
+        'seed': meta.get('seed'),
+        'filter': meta.get('filter') or None,
+        'sampled': meta.get('sampled'),
+        'method': meta.get('method'),
+        'row_count': len(rows),
+        'exported_at': exported_at or datetime.now().astimezone().isoformat(timespec='seconds'),
+        'include_vector': bool(include_vector),
+        'format': fmt,
+    }
+
+    payload = ''.join(
+        json.dumps(row, ensure_ascii=False) + '\n' for row in rows
+    ).encode('utf-8')
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('docs.jsonl', payload)
+        archive.writestr('meta.json', json.dumps(manifest, ensure_ascii=False, indent=2))
+    buffer.seek(0)
+
+    safe_name = re.sub(r'[^A-Za-z0-9._-]', '_', str(manifest['collection'] or 'collection'))
+    stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+    filename = f'dashvector-export-{safe_name}-{stamp}.zip'
+    return buffer, filename, manifest
+
+
 def build_sample_meta(collection_name, topk, filter_cond=None,
                       sampled=True, method='random_vector_topk', seed=None):
     """三条取数路径共用的采样元信息，字段固定，前端只解析这一套。"""
@@ -1951,7 +2159,9 @@ def fetch_docs(name):
     此处用随机向量 + topk 获取采样结果。
 
     注意：返回的是"随机中心点的 TopK 近邻"采样结果，
-    既不是全量列表，也不可复现（每次随机中心不同）。
+    既不是全量列表，也不是全量数据。中心向量由 seed 确定生成：
+    同一 collection + topk + filter + seed 会得到同一批 ID；
+    不传 seed 时服务端补一个并在响应中回显，供"重放本次采样"使用。
     响应中通过统一的采样元信息（sampled / method / seed / filter 等）
     与 empty_reason 明确标识，避免调用方（前端）误判。
     """
@@ -1966,6 +2176,10 @@ def fetch_docs(name):
         if filter_err:
             return jsonify({'error': filter_err}), 400
 
+    seed, seed_err = parse_sample_seed(request.args.get('seed'))
+    if seed_err:
+        return jsonify({'error': seed_err}), 400
+
     try:
         # 先获取集合维度信息
         info_resp = client.describe(name)
@@ -1976,9 +2190,9 @@ def fetch_docs(name):
         # 从集合详情提取真实维度（支持 protobuf/dict）
         dimension = extract_dimension(info)
 
-        # 用随机向量查询获取文档
+        # 用 seed 确定性地生成随机中心向量，再取 TopK 近邻
         collection = client.get(name)
-        random_vector = [random.random() for _ in range(dimension)]
+        random_vector = build_sample_vector(dimension, seed)
         query_kwargs = {'topk': topk, 'include_vector': True}
         if filter_cond:
             query_kwargs['filter'] = filter_cond
@@ -1989,7 +2203,7 @@ def fetch_docs(name):
             docs = results if isinstance(results, list) else []
             payload = build_sample_meta(
                 name, topk, filter_cond,
-                sampled=True, method='random_vector_topk'
+                sampled=True, method='random_vector_topk', seed=seed
             )
             payload.update({
                 'docs': docs,
@@ -1998,7 +2212,7 @@ def fetch_docs(name):
                 # 兼容既有字段
                 'sample_method': 'random_vector_topk',
                 'sample_note': ('随机采样（以随机向量取 TopK 近邻）：仅覆盖集合中的部分文档，'
-                                '不代表全量数据；TopK 与过滤条件不变时刷新仍会重新采样，结果可能不同'),
+                                '不代表全量数据；固定 seed 可重放同一批数据，未传 seed 时服务端会补一个'),
                 # 空结果归因：filter_no_match / collection_empty / sample_no_hit
                 'empty_reason': classify_docs_empty_reason(collection, filter_cond, len(docs)),
             })
@@ -2077,6 +2291,87 @@ def delete_docs(name):
 
 
 # ============================================================
+#  路由 — 按 ID 精确取回 / 导出当前视图
+# ============================================================
+
+@app.route('/api/collections/<name>/docs/by_ids', methods=['POST'])
+def fetch_docs_by_ids_route(name):
+    """
+    按 ID 精确取回单条/少量文档。
+
+    请求体: {"ids": ["id1", "id2"], "include_vector": true}
+    响应: found 为按请求顺序命中的文档，not_found 为明确未命中的 ID。
+    未命中不会伪装成空文档，调用方可区分"不存在"与"存在但字段为空"。
+    """
+    client, err = require_client()
+    if err:
+        return err
+
+    data = request.get_json(force=True, silent=True) or {}
+    ids, ids_err = normalize_doc_ids(data.get('ids'))
+    if ids_err:
+        return jsonify({'error': ids_err}), 400
+
+    include_vector = bool(data.get('include_vector', True))
+    try:
+        collection = client.get(name)
+        found, not_found = fetch_docs_by_ids(collection, ids, include_vector=include_vector)
+    except RuntimeError as e:
+        return jsonify({'error': str(e)}), 400
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+    payload = build_sample_meta(
+        name, len(ids), None,
+        sampled=False, method='fetch_by_id', seed=None
+    )
+    payload.update({
+        'requested': ids,
+        'found': found,
+        'not_found': not_found,
+        'count': len(found),
+        'include_vector': include_vector,
+    })
+    return safe_jsonify(payload)
+
+
+@app.route('/api/collections/<name>/docs/export', methods=['POST'])
+def export_docs(name):
+    """
+    导出当前视图（文档页或搜索结果）为 zip：
+    docs.jsonl + meta.json。
+
+    数据由前端把"当前看到的这一批 docs"原样回传，服务端只做打包，
+    不会重新采样，因此导出内容与页面展示严格一致。
+    """
+    data = request.get_json(force=True, silent=True) or {}
+    docs = data.get('docs')
+    if docs is None:
+        return jsonify({'error': '缺少 docs 数据'}), 400
+
+    include_vector = bool(data.get('include_vector', False))
+    fmt = (data.get('format') or 'jsonl').strip().lower()
+    try:
+        buffer, filename, manifest = build_export_bundle(
+            docs,
+            data.get('meta'),
+            include_vector=include_vector,
+            fmt=fmt,
+            collection_name=name,
+        )
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+
+    return send_file(
+        buffer,
+        mimetype='application/zip',
+        as_attachment=True,
+        download_name=filename,
+    )
+
+
+# ============================================================
 #  路由 — 向量搜索
 # ============================================================
 
@@ -2095,6 +2390,12 @@ def query_collection(name):
     if isinstance(filter_cond, str):
         filter_cond = filter_cond.strip()
     include_vector = data.get('include_vector', True)
+
+    # seed 仅用于回显与"重放本次查询"的复现参数；精确检索不使用随机采样。
+    # 不传时同样由服务端补一个，保证响应永远带可复制的 seed。
+    seed, seed_err = parse_sample_seed(data.get('seed'))
+    if seed_err:
+        return jsonify({'error': seed_err}), 400
 
     if not vector and not doc_id:
         return jsonify({'error': '请提供 vector 或 id 参数'}), 400
@@ -2128,7 +2429,7 @@ def query_collection(name):
             result_list = results if isinstance(results, list) else []
             payload = build_sample_meta(
                 name, topk_value, filter_cond,
-                sampled=False, method='exact_query'
+                sampled=False, method='exact_query', seed=seed
             )
             payload['results'] = result_list
             return safe_jsonify(payload)
@@ -2156,6 +2457,10 @@ def visualize_vectors(name):
     # 与文档列表共用 SAMPLE_TOPK_LIMIT / clamp_sample_topk 规则
     topk = clamp_sample_topk(request.args.get('topk', 200, type=int), default=200, minimum=2)
 
+    seed, seed_err = parse_sample_seed(request.args.get('seed'))
+    if seed_err:
+        return jsonify({'error': seed_err}), 400
+
     try:
         # 获取集合维度
         info_resp = client.describe(name)
@@ -2166,9 +2471,9 @@ def visualize_vectors(name):
         # 从集合详情提取真实维度（支持 protobuf/dict）
         dimension = extract_dimension(info)
 
-        # 查询文档（含向量）
+        # 查询文档（含向量）：中心向量由 seed 确定性生成
         collection = client.get(name)
-        random_vector = [random.random() for _ in range(dimension)]
+        random_vector = build_sample_vector(dimension, seed)
         resp = collection.query(vector=random_vector, topk=topk, include_vector=True)
         ok, results = format_response(resp)
         if not ok:
@@ -2224,7 +2529,7 @@ def visualize_vectors(name):
 
         payload = build_sample_meta(
             name, topk, None,
-            sampled=True, method='random_vector_topk'
+            sampled=True, method='random_vector_topk', seed=seed
         )
         payload.update({
             'points': points,
