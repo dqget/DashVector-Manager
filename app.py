@@ -6,10 +6,13 @@ DashVector 可视化工具 — Flask 后端
 """
 
 import json
+import logging
 import math
 import os
+import platform
 import random
 import re
+import shutil
 import sys
 import threading
 import traceback
@@ -114,17 +117,166 @@ def reset_connection():
 
 
 # ============================================================
-#  本地连接配置存储（connections.json）
+#  配置文件路径解析（connections.json / embeddings.json）
+#  所有路径都从这里出，不要在别处拼路径
 # ============================================================
 
+APP_DIR_NAME = 'DashVector-Manager'          # Windows / macOS 的目录名
+LINUX_APP_DIR_NAME = 'dashvector-manager'    # Linux 按 XDG 惯例用小写
+PORTABLE_FLAG_NAME = 'portable.flag'
+CONFIG_DIR_ENV = 'DVM_CONFIG_DIR'
+CONFIG_FILE_NAMES = ('connections.json', 'embeddings.json')
+
+logger = logging.getLogger('dashvector.config')
+
+# 可注入的配置根目录：显式赋值（或测试 monkeypatch）后优先于环境变量与平台默认值
+CONFIG_DIR_OVERRIDE = None
+
+
 def get_base_dir():
-    """应用根目录：PyInstaller 打包后取 exe 所在目录"""
+    """应用根目录：PyInstaller 打包后取 exe 所在目录（便携模式与历史版本的存放位置）"""
     if getattr(sys, 'frozen', False):
         return os.path.dirname(os.path.abspath(sys.executable))
     return os.path.dirname(os.path.abspath(__file__))
 
 
-CONNECTIONS_FILE = os.path.join(get_base_dir(), 'connections.json')
+def is_portable_mode(base_dir=None):
+    """应用根目录下存在 portable.flag 时视为便携模式"""
+    base = get_base_dir() if base_dir is None else base_dir
+    return os.path.isfile(os.path.join(base, PORTABLE_FLAG_NAME))
+
+
+def get_platform_config_dir(system=None, env=None):
+    """
+    按操作系统给出标准配置目录（不含便携模式与环境变量覆盖）：
+      Windows: %APPDATA%\\DashVector-Manager
+      macOS:   ~/Library/Application Support/DashVector-Manager
+      Linux:   $XDG_CONFIG_HOME/dashvector-manager（默认 ~/.config/dashvector-manager）
+    """
+    env = os.environ if env is None else env
+    system = platform.system() if system is None else system
+
+    if system == 'Windows':
+        base = env.get('APPDATA') or os.path.join(os.path.expanduser('~'), 'AppData', 'Roaming')
+        return os.path.join(base, APP_DIR_NAME)
+    if system == 'Darwin':
+        home = os.path.expanduser('~')
+        return os.path.join(home, 'Library', 'Application Support', APP_DIR_NAME)
+    base = env.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
+    return os.path.join(base, LINUX_APP_DIR_NAME)
+
+
+def get_config_dir(root=None):
+    """
+    解析配置文件所在目录，优先级从高到低：
+      1. 显式注入的 root（测试 / 调用方指定）
+      2. 环境变量 DVM_CONFIG_DIR 指定的目录（便携部署到 U 盘等场景）
+      3. 应用根目录存在 portable.flag（沿用旧的 exe/项目目录逻辑）
+      4. 系统标准配置目录
+    """
+    if root is None:
+        root = CONFIG_DIR_OVERRIDE
+    if root:
+        return os.path.abspath(os.path.expanduser(str(root)))
+
+    env_dir = (os.environ.get(CONFIG_DIR_ENV) or '').strip()
+    if env_dir:
+        return os.path.abspath(os.path.expanduser(os.path.expandvars(env_dir)))
+
+    if is_portable_mode():
+        return get_base_dir()
+
+    return os.path.abspath(get_platform_config_dir())
+
+
+def get_config_file(name, root=None):
+    """配置文件名 → 绝对路径"""
+    return os.path.join(get_config_dir(root), name)
+
+
+def get_connections_file():
+    return get_config_file('connections.json')
+
+
+def get_embeddings_file():
+    return get_config_file('embeddings.json')
+
+
+def restrict_file_permissions(path):
+    """POSIX 下把配置文件权限收紧到 0600（内含明文 API Key）；Windows 依赖用户目录隔离"""
+    if os.name == 'nt':
+        return
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def write_json_config(path, data):
+    """写入 JSON 配置文件：自动建目录，新建文件在 POSIX 下设 0600"""
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    existed = os.path.exists(path)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    if not existed:
+        restrict_file_permissions(path)
+
+
+def _backup_path(path):
+    """旧配置文件的备份名：优先 *.bak，已存在则追加序号避免覆盖历史备份"""
+    candidate = path + '.bak'
+    index = 1
+    while os.path.exists(candidate):
+        candidate = f'{path}.bak.{index}'
+        index += 1
+    return candidate
+
+
+def migrate_legacy_config(target_dir=None, legacy_dir=None):
+    """
+    首次启动迁移：把旧目录（exe/项目目录）里的配置文件搬到当前配置目录。
+      - 新位置没有、旧位置有：复制到新位置，旧文件改名为 *.bak
+      - 两边都有：以新位置为准，旧文件改名为 *.bak（不静默覆盖新文件）
+      - 两边都没有：什么都不做
+    便携模式下新旧位置相同，直接跳过。返回 [(文件名, 处理方式)]，整体记一条日志。
+    """
+    target = get_config_dir(target_dir)
+    legacy = os.path.abspath(get_base_dir() if legacy_dir is None else legacy_dir)
+    if os.path.normcase(target) == os.path.normcase(legacy):
+        return []
+
+    migrated = []
+    for name in CONFIG_FILE_NAMES:
+        src = os.path.join(legacy, name)
+        dst = os.path.join(target, name)
+        if not os.path.isfile(src):
+            continue
+
+        if os.path.exists(dst):
+            action = '保留新文件'
+        else:
+            try:
+                os.makedirs(target, exist_ok=True)
+                shutil.copy2(src, dst)
+            except OSError as exc:
+                logger.warning('配置迁移：复制 %s 到 %s 失败：%s', src, dst, exc)
+                continue
+            restrict_file_permissions(dst)
+            action = '已复制'
+
+        backup = _backup_path(src)
+        try:
+            os.replace(src, backup)
+        except OSError as exc:
+            logger.warning('配置迁移：备份 %s 失败：%s', src, exc)
+            continue
+        migrated.append((name, action))
+
+    if migrated:
+        detail = '；'.join(f'{name}（{action}，旧文件已备份）' for name, action in migrated)
+        logger.info('配置迁移 %s → %s：%s', legacy, target, detail)
+    return migrated
 
 
 class ConnectionStore:
@@ -132,10 +284,15 @@ class ConnectionStore:
     _lock = threading.Lock()
 
     @staticmethod
+    def path():
+        """连接配置文件路径（每次按当前配置目录解析，便于便携模式与测试注入）"""
+        return get_connections_file()
+
+    @staticmethod
     def load():
         """读取全部连接配置，文件不存在或损坏时返回空列表"""
         try:
-            with open(CONNECTIONS_FILE, 'r', encoding='utf-8') as f:
+            with open(ConnectionStore.path(), 'r', encoding='utf-8') as f:
                 data = json.load(f)
                 return data if isinstance(data, list) else []
         except (OSError, ValueError):
@@ -143,8 +300,7 @@ class ConnectionStore:
 
     @staticmethod
     def save(connections):
-        with open(CONNECTIONS_FILE, 'w', encoding='utf-8') as f:
-            json.dump(connections, f, ensure_ascii=False, indent=2)
+        write_json_config(ConnectionStore.path(), connections)
 
     @staticmethod
     def get(name):
@@ -184,8 +340,6 @@ def mask_api_key(key):
 #  本地 Embedding 模型配置存储（embeddings.json）
 # ============================================================
 
-EMBEDDINGS_FILE = os.path.join(get_base_dir(), 'embeddings.json')
-
 # DashScope 的 OpenAI 兼容模式 embeddings 端点
 DASHSCOPE_COMPATIBLE_EMBEDDINGS_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings'
 
@@ -210,10 +364,15 @@ class EmbeddingStore:
     _lock = threading.Lock()
 
     @staticmethod
+    def path():
+        """Embedding 配置文件路径（每次按当前配置目录解析）"""
+        return get_embeddings_file()
+
+    @staticmethod
     def load():
         """读取全部 Embedding 模型配置，文件不存在或损坏时返回空列表"""
         try:
-            with open(EMBEDDINGS_FILE, 'r', encoding='utf-8') as f:
+            with open(EmbeddingStore.path(), 'r', encoding='utf-8') as f:
                 data = json.load(f)
                 return data if isinstance(data, list) else []
         except (OSError, ValueError):
@@ -221,8 +380,7 @@ class EmbeddingStore:
 
     @staticmethod
     def save(embeddings):
-        with open(EMBEDDINGS_FILE, 'w', encoding='utf-8') as f:
-            json.dump(embeddings, f, ensure_ascii=False, indent=2)
+        write_json_config(EmbeddingStore.path(), embeddings)
 
     @staticmethod
     def get(name):
@@ -1589,10 +1747,22 @@ def generate_random_vector(dimension):
 # ============================================================
 
 def start_flask():
-    """在后台线程启动 Flask 服务"""
+    """初始化配置存储后在后台线程启动 Flask 服务"""
+    init_config_storage()
     # 打包/桌面模式下必须关闭 debug 与 reloader，
     # reloader 会拉起子进程导致 PyInstaller 打包后闪退
     app.run(host='127.0.0.1', port=8899, debug=False)
+
+
+def init_config_storage():
+    """启动时初始化配置目录：首次启动把旧位置（exe/项目目录）的配置迁移过来"""
+    logging.basicConfig(
+        level=logging.INFO,
+        format='[%(asctime)s] %(levelname)s %(name)s: %(message)s',
+    )
+    os.makedirs(get_config_dir(), exist_ok=True)
+    migrate_legacy_config()
+    logger.info('配置文件目录：%s', get_config_dir())
 
 
 def wait_for_server(url, timeout=15):
@@ -1614,7 +1784,6 @@ if __name__ == '__main__':
     import webview
 
     threading.Thread(target=start_flask, daemon=True).start()
-
     print()
     print('=' * 60)
     print('  DashVector 可视化工具（原生窗口模式）')
