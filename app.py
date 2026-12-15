@@ -967,6 +967,8 @@ def format_response(resp):
         if success:
             output = getattr(resp, 'output', None)
             # output 为 Doc 列表时逐个转 dict
+            # （NaN/±Inf 不在这里处理：画像等逻辑需要原始非有限值做统计，
+            #   统一在响应出口 safe_jsonify 净化）
             if isinstance(output, list):
                 return True, [doc_to_dict(d) for d in output]
             if isinstance(output, dict):
@@ -984,17 +986,32 @@ def format_response(resp):
 
 def to_jsonable(obj):
     """
-    通用可序列化转换：
+    通用可序列化转换（递归）：
+    - None/bool/int/str 原样返回
+    - float（含 numpy 浮点标量）-> 有限值原样，NaN/±Inf 转 None（JSON null）
+    - dict/list/tuple/set -> 递归净化每一项
     - protobuf Message -> dict（json_format.MessageToDict）
     - DashVector 包装对象（CollectionMeta/CollectionStats）-> dict（其 __dict__() 返回可序列化 dict）
     - numpy 数组/标量 -> list/float
     - 其他 -> str
+
+    非有限浮点必须在进入 JSON 编码器前转成 null：json.dumps 默认会输出裸
+    NaN/Infinity 字面量，浏览器 JSON.parse 会直接报错。
     """
+    if obj is None or isinstance(obj, (bool, int, str)):
+        return obj
+    # 覆盖 Python float 与 numpy 浮点标量（np.float64 是 float 子类）
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {key: to_jsonable(value) for key, value in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [to_jsonable(item) for item in obj]
     # protobuf 消息对象
     if hasattr(obj, 'DESCRIPTOR'):
         try:
             from google.protobuf.json_format import MessageToDict
-            return MessageToDict(obj, preserving_proto_field_name=True)
+            return to_jsonable(MessageToDict(obj, preserving_proto_field_name=True))
         except Exception:
             return str(obj)
     # DashVector 包装对象：describe/stats 返回的 CollectionMeta/CollectionStats
@@ -1002,33 +1019,34 @@ def to_jsonable(obj):
     dict_method = getattr(obj, '__dict__', None)
     if callable(dict_method):
         try:
-            return dict_method()
+            return to_jsonable(dict_method())
         except Exception:
             pass
     # 兜底：__str__ 输出 JSON 字符串的包装对象（如 Group/Doc 等）
     try:
         parsed = json.loads(str(obj))
         if isinstance(parsed, (dict, list)):
-            return parsed
+            return to_jsonable(parsed)
     except (TypeError, ValueError):
         pass
     # numpy 数组和标量
     if NUMPY_AVAILABLE:
         if isinstance(obj, np.ndarray):
-            return obj.tolist()
+            return to_jsonable(obj.tolist())
         if isinstance(obj, (np.integer,)):
             return int(obj)
         if isinstance(obj, (np.floating,)):
-            return float(obj)
+            return to_jsonable(float(obj))
     return str(obj)
 
 
 def safe_jsonify(data):
-    """安全序列化 JSON 响应，处理 protobuf/numpy/Doc 等不可序列化对象"""
-    try:
-        return jsonify(data)
-    except Exception:
-        return jsonify(json.loads(json.dumps(data, default=to_jsonable)))
+    """
+    安全序列化 JSON 响应：
+    - 处理 protobuf/numpy/Doc 等不可序列化对象；
+    - 递归把 NaN/±Inf 转成 null，保证所有返回文档/统计的接口输出的都是合法 JSON。
+    """
+    return jsonify(to_jsonable(data))
 
 
 def normalize_dimension(value):
@@ -2212,13 +2230,13 @@ def _canonical_value_key(value):
 
 
 def _json_safe_value(value):
-    """把字段取值转成可 JSON 序列化的展示值（NaN/Inf 退化为字符串）。"""
+    """把字段取值转成可 JSON 序列化的展示值（NaN/Inf 统一为 null）。"""
     if value is None or isinstance(value, (bool, str)):
         return value
     if isinstance(value, int):
         return value
     if isinstance(value, float):
-        return value if math.isfinite(value) else str(value)
+        return value if math.isfinite(value) else None
     try:
         json.dumps(value, ensure_ascii=False, allow_nan=False, default=str)
     except (TypeError, ValueError):
