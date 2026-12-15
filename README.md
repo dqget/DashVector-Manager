@@ -8,11 +8,38 @@ A visual management tool for Alibaba Cloud DashVector vector database.
 
 - **Connection Management** - Connect to a DashVector cluster with API Key + Endpoint
 - **Collection Browsing** - List / details / statistics
-- **Document Browsing** - Inspect document vectors and metadata, with deletion support
+- **Document Browsing** - Inspect document vectors and metadata, delete selected rows with pre-delete backup and restore
+- **Batch Import** - Three-step JSONL / CSV import (preview → validate → batched write), failed rows downloadable for retry
+- **Delete Backups** - Full docs are written to local `backups/` before deletion, restorable as inserts
 - **Vector Search** - Search by vector / ID / text, with filter expressions, TopK, and similarity charts
 - **Vector Visualization** - 2D scatter plot via PCA dimensionality reduction, with explained variance ratio
 - **Management Operations** - Create / delete collections, insert / delete documents
 - **Settings & Updates** - Theme (system / light / dark), version check against GitHub Releases, in-place auto update on Windows
+
+## Batch Import & Delete Backups
+
+### Three-step import
+
+The Documents tab accepts a single `.jsonl` / `.ndjson` / `.csv` file (≤20MB):
+
+1. **Preview** - upload once; the server parses and caches rows in memory behind a token, returning columns, total rows and the first 50 rows.
+2. **Validate** - validate the whole file with the token and receive row-numbered errors (dimension mismatch, duplicate IDs within the file, field type conflicts, empty ID / vector).
+3. **Commit** - write in batches with the token and poll progress. A failed batch is retried row by row to isolate failures without stopping later batches. After writing, 10 IDs are read back and the UI reports "submitted N / confirmed M / failures". Read-back errors are surfaced as unconfirmed, never as success.
+
+Failed rows can be downloaded as JSONL (`{"id", "vector", "fields"}`) and uploaded again for retry.
+
+### Write semantics
+
+- Uses dashvector SDK `Collection.insert` / `Collection.upsert` (see `dashvector/core/collection.py`).
+- **insert (default)** - strict append; duplicate primary keys are rejected by the server and existing docs are not overwritten.
+- **upsert (optional)** - overwrite when the ID exists, insert otherwise; explicitly selected before import.
+- SDK `update` only updates existing docs and fails for new IDs, so it is not used for import.
+- Both calls return batch-level `code / message / request_id` only, with no per-doc result. A failed batch therefore falls back to row-by-row writes so failed rows can be collected honestly.
+- Duplicate IDs inside the uploaded file are rejected at dry-run instead of being silently deduplicated.
+
+### Delete backups
+
+Deleting one or more selected docs first fetches the complete documents (`id + vector + fields`) and writes them to `backups/` under the config directory (filename includes collection and timestamp), then deletes. The backup list shows file, collection, count and time, with one-click "restore as insert" reusing the same batching logic. Batch delete only touches the selected IDs; filter-based deletion is not used.
 
 ## Settings & Auto Update
 
@@ -46,7 +73,7 @@ Enter the API Key and Endpoint of your DashVector cluster in the page (available
 ## Project Structure
 
 ```
-├── app.py                 # Flask backend, 30 API routes
+├── app.py                 # Flask backend (import / backup routes included)
 ├── version.py             # Default app version (CI overrides it from the git tag)
 ├── templates/
 │   └── index.html         # Single-page frontend

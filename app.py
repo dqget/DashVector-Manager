@@ -5,6 +5,7 @@ DashVector 可视化工具 — Flask 后端
 提供阿里云 DashVector 向量数据库的可视化管理 API
 """
 
+import csv
 import functools
 import hashlib
 import html as html_lib
@@ -16,6 +17,7 @@ import os
 import platform
 import random
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -1940,7 +1942,7 @@ def build_sample_vector(dimension, seed):
     return [rng.random() for _ in range(dimension)]
 
 
-def normalize_doc_ids(raw_ids, limit=200):
+def normalize_doc_ids(raw_ids, limit=200, action='取回'):
     """
     校验按 ID 取回的入参：允许单个字符串或字符串/整数列表，
     去重并保持请求顺序。返回 (ids, error_message)。
@@ -1965,7 +1967,7 @@ def normalize_doc_ids(raw_ids, limit=200):
         ids.append(doc_id)
 
     if len(ids) > limit:
-        return None, f'单次最多按 ID 取回 {limit} 条文档'
+        return None, f'单次最多{action} {limit} 条文档'
     return ids, None
 
 
@@ -2266,28 +2268,1356 @@ def insert_docs(name):
 
 
 @app.route('/api/collections/<name>/docs', methods=['DELETE'])
+@require_local_request
 def delete_docs(name):
-    """删除文档"""
+    """
+    删除文档（先备份再删除）。
+
+    批量删除只处理本次传入的 ID：先按 ID 精确取回完整文档（id + vector + fields）
+    落到配置目录 backups/ 下，备份成功后才调用 SDK 删除。取回不完整的文档不会
+    被删除，避免出现"删了但没备份"的空档。
+    """
     client, err = require_client()
     if err:
         return err
 
-    data = request.get_json(force=True)
-    ids = data.get('ids', [])
-
-    if not ids:
-        return jsonify({'error': 'ID 列表不能为空'}), 400
+    data = request.get_json(force=True, silent=True) or {}
+    ids, ids_err = normalize_doc_ids(data.get('ids'), limit=DELETE_MAX_IDS, action='删除')
+    if ids_err:
+        return jsonify({'error': ids_err}), 400
 
     try:
         collection = client.get(name)
-        resp = collection.delete(ids)
+
+        found, not_found = [], []
+        for chunk in _chunked(ids, IMPORT_BATCH_SIZE):
+            chunk_found, chunk_missing = fetch_docs_by_ids(collection, chunk, include_vector=True)
+            found.extend(chunk_found)
+            not_found.extend(chunk_missing)
+
+        if not found:
+            return jsonify({
+                'error': '未取回任何文档，已取消删除（没有可备份的内容）',
+                'not_found': not_found,
+            }), 400
+
+        incomplete = [
+            str(doc.get('id')) for doc in found
+            if not isinstance(doc.get('vector'), list) or not doc.get('vector')
+        ]
+        if incomplete:
+            return jsonify({
+                'error': '部分文档未取回向量，已取消删除以避免备份不完整',
+                'incomplete_ids': incomplete,
+            }), 400
+
+        backup_docs = [_canonical_backup_doc(doc) for doc in found]
+        backup = write_delete_backup(name, backup_docs)
+
+        resp = collection.delete([doc['id'] for doc in backup_docs])
         ok, output = format_response(resp)
         if ok:
-            return jsonify({'message': f'成功删除 {len(ids)} 个文档'})
-        else:
-            return jsonify({'error': output}), 400
+            payload = {
+                'message': f'已备份并删除 {len(backup_docs)} 个文档',
+                'deleted': [doc['id'] for doc in backup_docs],
+                'not_found': not_found,
+                'backup': backup,
+            }
+            if not_found:
+                payload['message'] += f'（{len(not_found)} 个 ID 未找到）'
+            return jsonify(payload)
+        return jsonify({
+            'error': str(output),
+            'backup': backup,
+            'not_found': not_found,
+        }), 400
     except Exception as e:
+        traceback.print_exc()
         return jsonify({'error': str(e)}), 500
+
+
+# ============================================================
+#  小批量导入（JSONL / CSV）与删除备份
+# ============================================================
+
+# 导入相关常量集中在这里，前端通过响应读取 batch_size，不各自写死
+IMPORT_MAX_BYTES = 20 * 1024 * 1024       # 单个上传文件上限
+IMPORT_PREVIEW_ROWS = 50                 # preview 返回的前 N 行
+IMPORT_BATCH_SIZE = 100                  # 写侧唯一分批大小（导入 / 恢复共用）
+IMPORT_VERIFY_SAMPLE = 10                # 导入完成后按 ID 回读确认的条数
+IMPORT_SESSION_TTL = 1800                # 解析结果在内存中的保留时间（秒）
+IMPORT_MAX_SESSIONS = 8                  # 同时缓存的导入会话上限
+IMPORT_ERROR_LIMIT = 500                 # 单次响应最多返回的错误条目
+DELETE_MAX_IDS = 500                     # 单次删除 / 备份的 ID 上限
+IMPORT_SUPPORTED_FORMATS = ('jsonl', 'csv')
+IMPORT_MODES = ('insert', 'upsert')
+IMPORT_RESERVED_KEYS = frozenset({'id', 'vector', 'fields', 'score'})
+
+# 删除备份：配置目录下的 backups/，文件名带集合名与时间戳
+BACKUP_DIR_NAME = 'backups'
+BACKUP_PREFIX = 'dv-backup-'
+BACKUP_SUFFIX = '.jsonl'
+
+# 导入会话：token -> 解析结果 / 进度 / 失败行。只在内存中，不落盘。
+_import_sessions = {}
+_import_lock = threading.RLock()
+
+# DashVector FieldType 枚举值（protobuf / dict 两种来源）到类型名的映射
+_FIELD_TYPE_BY_CODE = {0: 'BOOL', 1: 'STRING', 2: 'INT', 3: 'FLOAT', 4: 'LONG'}
+
+
+def _chunked(items, size):
+    """按固定大小切分列表（导入 / 删除共用同一分批常量）。"""
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
+
+
+def _now_iso():
+    return datetime.now().astimezone().isoformat(timespec='seconds')
+
+
+def _cleanup_import_sessions(now=None):
+    """清理过期会话；超过上限时淘汰最旧的、不在运行中的会话。"""
+    now = time.time() if now is None else now
+    expired = [
+        token for token, session in _import_sessions.items()
+        if session.get('status') != 'running'
+        and now - session.get('created_at', now) > IMPORT_SESSION_TTL
+    ]
+    for token in expired:
+        _import_sessions.pop(token, None)
+
+    if len(_import_sessions) >= IMPORT_MAX_SESSIONS:
+        candidates = sorted(
+            (session.get('created_at', 0), token)
+            for token, session in _import_sessions.items()
+            if session.get('status') != 'running'
+        )
+        while len(_import_sessions) >= IMPORT_MAX_SESSIONS and candidates:
+            _, token = candidates.pop(0)
+            _import_sessions.pop(token, None)
+
+
+def get_import_session(token):
+    """读取导入会话；不存在 / 已过期返回 None。"""
+    if not isinstance(token, str) or not token:
+        return None
+    with _import_lock:
+        _cleanup_import_sessions()
+        return _import_sessions.get(token)
+
+
+def detect_import_format(filename, explicit=None):
+    """按显式参数或文件扩展名判断 JSONL / CSV。返回 (format, error)。"""
+    value = (explicit or '').strip().lower()
+    if value:
+        if value not in IMPORT_SUPPORTED_FORMATS:
+            return None, f'不支持的格式：{value}（仅支持 JSONL / CSV）'
+        return value, None
+
+    name = (filename or '').strip().lower()
+    if name.endswith('.csv'):
+        return 'csv', None
+    if name.endswith('.jsonl') or name.endswith('.ndjson'):
+        return 'jsonl', None
+    return None, '无法识别文件格式，请使用 .jsonl / .ndjson / .csv 文件'
+
+
+def _raise_csv_field_limit():
+    """放宽 csv 单字段长度限制，避免超长向量列被截断。"""
+    limit = sys.maxsize
+    while True:
+        try:
+            csv.field_size_limit(limit)
+            return
+        except OverflowError:
+            limit //= 10
+
+
+def _parse_vector_value(raw):
+    """把 JSONL / CSV 里的向量值统一解析为列表。返回 (vector, error)。"""
+    if raw is None:
+        return None, '向量缺失'
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None, '向量为空'
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            return None, '向量不是合法 JSON 数组'
+    if not isinstance(raw, list):
+        return None, '向量必须是数组'
+    if not raw:
+        return None, '向量为空'
+    return raw, None
+
+
+def _extract_import_fields(obj):
+    """从一行 JSON 对象提取 fields：优先 fields 字段，否则收集非保留键。"""
+    if 'fields' in obj:
+        fields = obj.get('fields')
+        if fields is None:
+            fields = {}
+        if not isinstance(fields, dict):
+            return None, 'fields 必须是对象'
+        merged = dict(fields)
+        # fields 之外的非保留键也并入，避免静默丢字段
+        for key, value in obj.items():
+            if key not in IMPORT_RESERVED_KEYS and key not in merged:
+                merged[key] = value
+        return merged, None
+    return {k: v for k, v in obj.items() if k not in IMPORT_RESERVED_KEYS}, None
+
+
+def parse_import_jsonl(text):
+    """解析 JSONL：每行一个对象，支持 id/vector/fields 或扁平字段两种写法。"""
+    rows, field_names = [], []
+    for line_no, raw in enumerate(text.split('\n'), start=1):
+        if not raw.strip():
+            continue
+        try:
+            obj = json.loads(raw)
+        except ValueError as exc:
+            rows.append({
+                'row': line_no, 'id': None, 'vector': None, 'fields': {},
+                'error': f'JSON 解析失败：{exc}',
+            })
+            continue
+        if not isinstance(obj, dict):
+            rows.append({
+                'row': line_no, 'id': None, 'vector': None, 'fields': {},
+                'error': '每行必须是 JSON 对象',
+            })
+            continue
+
+        fields, fields_err = _extract_import_fields(obj)
+        vector, vector_err = _parse_vector_value(obj.get('vector'))
+        if fields:
+            for name in fields:
+                if name not in field_names:
+                    field_names.append(name)
+        rows.append({
+            'row': line_no,
+            'id': obj.get('id'),
+            'vector': vector,
+            'fields': fields or {},
+            'error': None,
+            'fields_error': fields_err,
+            'vector_error': vector_err,
+        })
+    return rows, ['id', 'vector'] + field_names
+
+
+def parse_import_csv(text):
+    """解析 CSV：表头必须包含 id / vector，其余列按字段处理。"""
+    _raise_csv_field_limit()
+    reader = csv.reader(io.StringIO(text))
+    try:
+        header = next(reader)
+    except StopIteration:
+        raise ValueError('CSV 文件为空')
+
+    header = [(name or '').strip() for name in header]
+    if not any(header):
+        raise ValueError('CSV 表头为空')
+    if len(set(header)) != len(header):
+        raise ValueError('CSV 表头存在重复列名')
+    if 'id' not in header:
+        raise ValueError('CSV 表头缺少 id 列')
+    if 'vector' not in header:
+        raise ValueError('CSV 表头缺少 vector 列')
+
+    field_names = [name for name in header if name not in ('id', 'vector', 'score')]
+    rows = []
+    for row_no, values in enumerate(reader, start=1):
+        if not any(str(value).strip() for value in values):
+            continue
+        if len(values) != len(header):
+            rows.append({
+                'row': row_no, 'id': None, 'vector': None, 'fields': {},
+                'error': f'列数 {len(values)} 与表头 {len(header)} 不一致',
+            })
+            continue
+
+        obj = dict(zip(header, values))
+        vector, vector_err = _parse_vector_value(obj.get('vector'))
+        rows.append({
+            'row': row_no,
+            'id': obj.get('id'),
+            'vector': vector,
+            'fields': {name: obj.get(name, '') for name in field_names},
+            'error': None,
+            'fields_error': None,
+            'vector_error': vector_err,
+        })
+    return rows, ['id', 'vector'] + field_names
+
+
+def parse_import_text(text, fmt):
+    """按格式解析文本，返回 (rows, columns)；整体性错误抛 ValueError。"""
+    try:
+        if fmt == 'jsonl':
+            return parse_import_jsonl(text)
+        if fmt == 'csv':
+            return parse_import_csv(text)
+    except csv.Error as exc:
+        raise ValueError(f'CSV 解析失败：{exc}')
+    raise ValueError(f'不支持的格式：{fmt}')
+
+
+def _normalize_field_type(raw):
+    """把 protobuf / dict / 枚举字符串统一成 BOOL/STRING/INT/FLOAT/LONG。"""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return _FIELD_TYPE_BY_CODE.get(raw)
+    if hasattr(raw, 'name') and isinstance(getattr(raw, 'name'), str):
+        raw = raw.name
+    if isinstance(raw, str):
+        value = raw.strip().upper()
+        if value.startswith('FIELD_TYPE_'):
+            value = value[len('FIELD_TYPE_'):]
+        aliases = {
+            'BOOL': 'BOOL', 'BOOLEAN': 'BOOL',
+            'STRING': 'STRING', 'STR': 'STRING',
+            'INT': 'INT', 'INT32': 'INT', 'INTEGER': 'INT',
+            'FLOAT': 'FLOAT', 'DOUBLE': 'FLOAT',
+            'LONG': 'LONG', 'INT64': 'LONG',
+        }
+        return aliases.get(value)
+    return None
+
+
+def extract_fields_schema(info):
+    """从集合详情提取字段 Schema（字段名 -> 类型名），读不到时返回空 dict。"""
+    schema = getattr(info, 'fields_schema', None)
+    if schema is None and isinstance(info, dict):
+        schema = info.get('fields_schema') or info.get('fieldsSchema')
+    if not isinstance(schema, dict):
+        return {}
+    result = {}
+    for name, raw_type in schema.items():
+        field_type = _normalize_field_type(raw_type)
+        if field_type:
+            result[str(name)] = field_type
+    return result
+
+
+def extract_vector_dtype(info):
+    """从集合详情提取向量数据类型（INT / FLOAT），未知返回 None。"""
+    try:
+        raw = getattr(info, 'dtype', None)
+    except Exception:
+        raw = None
+    if raw is None and isinstance(info, dict):
+        raw = info.get('dtype')
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return {0: 'FLOAT', 1: 'INT'}.get(raw)
+    if hasattr(raw, 'name') and isinstance(getattr(raw, 'name'), str):
+        raw = raw.name
+    if isinstance(raw, str):
+        value = raw.strip().upper()
+        if value.startswith('VECTOR_TYPE_'):
+            value = value[len('VECTOR_TYPE_'):]
+        if value in ('FLOAT', 'INT'):
+            return value
+    return None
+
+
+def _normalize_import_id(raw):
+    """ID 统一为去空白后的字符串；空值 / 布尔 / 小数视为非法。"""
+    if raw is None:
+        return None, 'ID 不能为空'
+    if isinstance(raw, bool):
+        return None, 'ID 不能是布尔值'
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer():
+            return None, 'ID 不能是小数'
+        raw = int(raw)
+    if isinstance(raw, int):
+        raw = str(raw)
+    if not isinstance(raw, str):
+        return None, 'ID 必须是字符串'
+    doc_id = raw.strip()
+    if not doc_id:
+        return None, 'ID 不能为空'
+    if len(doc_id) > 512:
+        return None, 'ID 长度不能超过 512'
+    return doc_id, None
+
+
+def _normalize_import_vector(raw, dimension, vector_dtype=None):
+    """校验向量：非空、维度一致、元素为有限数值；按集合 dtype 归一。"""
+    if raw is None:
+        return None, '向量缺失'
+    if not isinstance(raw, list):
+        return None, '向量必须是数组'
+    if not raw:
+        return None, '向量为空'
+    if dimension and len(raw) != dimension:
+        return None, f'向量维度 {len(raw)} 与集合维度 {dimension} 不一致'
+
+    values = []
+    for index, value in enumerate(raw):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None, f'向量第 {index + 1} 个元素不是数值'
+        if isinstance(value, float) and not math.isfinite(value):
+            return None, f'向量第 {index + 1} 个元素不是有限数值'
+        if vector_dtype == 'INT':
+            if isinstance(value, float) and not value.is_integer():
+                return None, f'向量第 {index + 1} 个元素不是整数（集合向量类型为 INT）'
+            values.append(int(value))
+        else:
+            values.append(float(value))
+    return values, None
+
+
+def _coerce_field_value(value, field_type):
+    """按集合 Schema 校验并转换字段值。返回 (value, error)。"""
+    if value is None:
+        return None, '字段值为空'
+    if field_type == 'STRING':
+        if isinstance(value, str):
+            return value, None
+        return None, '字段类型应为字符串'
+    if field_type == 'BOOL':
+        if isinstance(value, bool):
+            return value, None
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text == 'true':
+                return True, None
+            if text == 'false':
+                return False, None
+        return None, '字段类型应为布尔值（true / false）'
+    if field_type in ('INT', 'LONG'):
+        if isinstance(value, bool):
+            return None, f'字段类型应为整数（{field_type}）'
+        if isinstance(value, int):
+            number = value
+        elif isinstance(value, float):
+            if not math.isfinite(value) or not value.is_integer():
+                return None, f'字段类型应为整数（{field_type}）'
+            number = int(value)
+        elif isinstance(value, str):
+            text = value.strip()
+            if not re.fullmatch(r'[+-]?\d+', text):
+                return None, f'字段类型应为整数（{field_type}）'
+            number = int(text)
+        else:
+            return None, f'字段类型应为整数（{field_type}）'
+        if field_type == 'INT' and not (-2 ** 31 <= number <= 2 ** 31 - 1):
+            return None, '数值超出 INT 范围'
+        if field_type == 'LONG' and not (-2 ** 63 <= number <= 2 ** 63 - 1):
+            return None, '数值超出 LONG 范围'
+        return number, None
+    if field_type == 'FLOAT':
+        if isinstance(value, bool):
+            return None, '字段类型应为数值（FLOAT）'
+        if isinstance(value, (int, float)):
+            number = float(value)
+        elif isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None, '字段值为空'
+            try:
+                number = float(text)
+            except ValueError:
+                return None, '字段类型应为数值（FLOAT）'
+        else:
+            return None, '字段类型应为数值（FLOAT）'
+        if not math.isfinite(number):
+            return None, '字段值必须是有限数值'
+        return number, None
+    return value, None
+
+
+def validate_import_rows(session):
+    """
+    逐行校验导入数据，返回 (valid_rows, errors)。
+
+    valid_rows 为可直接写入的 {row, id, vector, fields}；
+    errors 带行号 / 字段 / 错误码，供 dry-run 与失败行下载使用。
+    """
+    dimension = session.get('dimension')
+    vector_dtype = session.get('vector_dtype')
+    schema = session.get('schema') or {}
+
+    seen_ids = {}
+    valid_rows, errors = [], []
+    for row in session['rows']:
+        row_errors = []
+        if row.get('error'):
+            # 结构性错误（JSON 解析失败 / 列数不符）后不再逐字段校验，避免重复报错
+            row_errors.append({
+                'code': 'parse_error', 'field': None, 'message': row['error'],
+                'row': row['row'],
+            })
+            row['errors'] = row_errors
+            row['normalized'] = None
+            errors.extend(row_errors)
+            continue
+
+        doc_id, id_err = _normalize_import_id(row.get('id'))
+        if id_err:
+            row_errors.append({'code': 'id_invalid', 'field': 'id', 'message': id_err})
+
+        vector_error = row.get('vector_error')
+        if vector_error:
+            vector = row.get('vector') if isinstance(row.get('vector'), list) else None
+        else:
+            vector, vector_error = _normalize_import_vector(
+                row.get('vector'), dimension, vector_dtype
+            )
+        if vector_error:
+            row_errors.append({
+                'code': 'vector_invalid', 'field': 'vector', 'message': vector_error,
+            })
+
+        raw_fields = row.get('fields')
+        if row.get('fields_error'):
+            row_errors.append({
+                'code': 'fields_invalid', 'field': 'fields',
+                'message': row['fields_error'],
+            })
+            raw_fields = {}
+        elif not isinstance(raw_fields, dict):
+            row_errors.append({
+                'code': 'fields_invalid', 'field': 'fields', 'message': 'fields 必须是对象',
+            })
+            raw_fields = {}
+
+        fields = {}
+        for name, value in raw_fields.items():
+            field_type = schema.get(name)
+            if field_type:
+                coerced, field_err = _coerce_field_value(value, field_type)
+                if field_err:
+                    row_errors.append({
+                        'code': 'field_type', 'field': str(name),
+                        'message': f'{name}：{field_err}',
+                    })
+                else:
+                    fields[name] = coerced
+            elif value is None:
+                row_errors.append({
+                    'code': 'field_empty', 'field': str(name),
+                    'message': f'{name}：字段值为空',
+                })
+            elif isinstance(value, (str, int, float, bool)):
+                fields[name] = value
+            else:
+                row_errors.append({
+                    'code': 'field_type', 'field': str(name),
+                    'message': f'{name}：字段值必须是字符串、数字或布尔值',
+                })
+
+        if doc_id:
+            first_row = seen_ids.get(doc_id)
+            if first_row is None:
+                seen_ids[doc_id] = row['row']
+            else:
+                row_errors.append({
+                    'code': 'duplicate_id', 'field': 'id',
+                    'message': f'ID 与第 {first_row} 行重复',
+                })
+
+        for item in row_errors:
+            item['row'] = row['row']
+        row['errors'] = row_errors
+        if row_errors:
+            errors.extend(row_errors)
+            row['normalized'] = None
+        else:
+            normalized = {
+                'row': row['row'], 'id': doc_id, 'vector': vector, 'fields': fields,
+            }
+            row['normalized'] = normalized
+            valid_rows.append(normalized)
+
+    return valid_rows, errors
+
+
+def _preview_value(value):
+    """预览用值：长字符串截断，复杂对象转 JSON 文本。"""
+    if isinstance(value, str):
+        return value if len(value) <= 200 else value[:200] + '...'
+    if value is None or isinstance(value, (int, float, bool)):
+        return value
+    try:
+        text = json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError):
+        text = str(value)
+    return text if len(text) <= 200 else text[:200] + '...'
+
+
+def build_import_preview(session):
+    """构造 preview 响应：字段列、总行数、前 N 行（向量只给摘要）。"""
+    rows = []
+    for row in session['rows'][:IMPORT_PREVIEW_ROWS]:
+        vector = row.get('vector')
+        rows.append({
+            'row': row['row'],
+            'id': None if row.get('id') is None else str(row['id']),
+            'vector_length': len(vector) if isinstance(vector, list) else None,
+            'vector_preview': vector[:4] if isinstance(vector, list) else [],
+            'fields': {
+                name: _preview_value(value)
+                for name, value in (row.get('fields') or {}).items()
+            },
+            'error': row.get('error'),
+        })
+    return rows
+
+
+def _cap_import_errors(errors):
+    """限制响应里的错误条数，完整失败行仍可下载。"""
+    capped = [dict(item) for item in errors[:IMPORT_ERROR_LIMIT]]
+    return capped, len(errors) > IMPORT_ERROR_LIMIT
+
+
+def _build_sdk_doc(item):
+    """把规范化的导入条目转成 SDK Doc。"""
+    return Doc(
+        id=item['id'],
+        vector=item.get('vector'),
+        fields=item.get('fields') or {},
+    )
+
+
+def write_docs_batch(collection, docs, mode='insert'):
+    """
+    写入一批文档（<= IMPORT_BATCH_SIZE）。
+
+    整批返回失败时逐条重试，用于定位具体失败行 —— SDK 的 insert/upsert
+    只返回整批的 code/message，不提供逐条结果。返回:
+        {submitted, succeeded, failures, calls}
+    """
+    if not docs:
+        return {'submitted': 0, 'succeeded': [], 'failures': [], 'calls': 0}
+
+    method_name = 'upsert' if mode == 'upsert' else 'insert'
+    try:
+        sdk_docs = [_build_sdk_doc(item) for item in docs]
+        resp = getattr(collection, method_name)(sdk_docs)
+        ok, message = format_response(resp)
+    except Exception as exc:
+        ok, message = False, str(exc)
+
+    if ok:
+        return {'submitted': len(docs), 'succeeded': list(docs), 'failures': [], 'calls': 1}
+
+    submitted, succeeded, failures, calls = 0, [], [], 1
+    for item in docs:
+        try:
+            resp = getattr(collection, method_name)([_build_sdk_doc(item)])
+            item_ok, item_message = format_response(resp)
+        except Exception as exc:
+            item_ok, item_message = False, str(exc)
+        calls += 1
+        if item_ok:
+            submitted += 1
+            succeeded.append(item)
+        else:
+            failures.append({
+                'row': item.get('row'),
+                'id': item.get('id'),
+                'stage': 'write',
+                'code': 'write_failed',
+                'message': str(item_message) or '写入失败',
+            })
+    return {'submitted': submitted, 'succeeded': succeeded, 'failures': failures, 'calls': calls}
+
+
+def write_docs_in_batches(collection, docs, mode='insert'):
+    """按 IMPORT_BATCH_SIZE 分批写入，任一批失败都不影响后续批次。"""
+    submitted, succeeded, failures = 0, [], []
+    batches = 0
+    for batch in _chunked(docs, IMPORT_BATCH_SIZE):
+        batches += 1
+        result = write_docs_batch(collection, batch, mode)
+        submitted += result['submitted']
+        succeeded.extend(result['succeeded'])
+        failures.extend(result['failures'])
+    return {
+        'submitted': submitted,
+        'succeeded': succeeded,
+        'failures': failures,
+        'batches': batches,
+    }
+
+
+def verify_import_docs(collection, docs):
+    """
+    导入完成后按 ID 抽 10 条回读确认。
+
+    confirmed 为实际读回的条数；回读接口报错时 confirmed=None 并原样返回错误，
+    不会把"没读到"包装成成功。
+    """
+    ids = [item['id'] for item in docs if item.get('id')]
+    if not ids:
+        return {'requested': [], 'confirmed': 0, 'missing': [], 'error': None}
+
+    sample = random.sample(ids, min(IMPORT_VERIFY_SAMPLE, len(ids)))
+    try:
+        found, not_found = fetch_docs_by_ids(collection, sample, include_vector=False)
+    except Exception as exc:
+        return {'requested': sample, 'confirmed': None, 'missing': [], 'error': str(exc)}
+
+    return {
+        'requested': sample,
+        'confirmed': len(found),
+        'missing': not_found,
+        'error': None,
+    }
+
+
+def _run_import_commit(session, collection, valid_rows, validation_errors, mode):
+    """后台线程：分批写入 -> 汇总失败行 -> 按 ID 回读确认。"""
+    failures = [dict(item, stage='validate') for item in validation_errors]
+    failed_row_numbers = {item['row'] for item in validation_errors}
+    succeeded = []
+    submitted = 0
+    total = len(session['rows'])
+
+    try:
+        batches = list(_chunked(valid_rows, IMPORT_BATCH_SIZE))
+        for index, batch in enumerate(batches, start=1):
+            result = write_docs_batch(collection, batch, mode)
+            submitted += result['submitted']
+            succeeded.extend(result['succeeded'])
+            failures.extend(result['failures'])
+            failed_row_numbers.update(
+                item['row'] for item in result['failures'] if item.get('row') is not None
+            )
+            processed = (
+                total if index == len(batches)
+                else total - len(valid_rows) + index * IMPORT_BATCH_SIZE
+            )
+            with _import_lock:
+                progress = session.setdefault('progress', {})
+                progress.update({
+                    'processed': processed,
+                    'submitted': submitted,
+                    'failed': len(failed_row_numbers),
+                    'batches_done': index,
+                    'error_count': len(failures),
+                })
+
+        verify = verify_import_docs(collection, succeeded)
+        capped, truncated = _cap_import_errors(failures)
+        with _import_lock:
+            session['failed_row_numbers'] = sorted(failed_row_numbers)
+            session['status'] = 'done'
+            session.setdefault('progress', {}).update({
+                'state': 'done',
+                'processed': total,
+                'total': total,
+                'submitted': submitted,
+                'failed': len(failed_row_numbers),
+                'batches_done': len(batches),
+                'error_count': len(failures),
+                'errors': capped,
+                'truncated': truncated,
+                'verify': verify,
+                'finished_at': _now_iso(),
+            })
+    except Exception as exc:
+        traceback.print_exc()
+        capped, truncated = _cap_import_errors(failures)
+        with _import_lock:
+            session['failed_row_numbers'] = sorted(failed_row_numbers)
+            session['status'] = 'error'
+            session.setdefault('progress', {}).update({
+                'state': 'error',
+                'error': str(exc),
+                'submitted': submitted,
+                'failed': len(failed_row_numbers),
+                'error_count': len(failures),
+                'errors': capped,
+                'truncated': truncated,
+                'finished_at': _now_iso(),
+            })
+
+
+def _build_retry_doc(row):
+    """把一条失败行还原成可再次导入的 {id, vector, fields}。"""
+    normalized = row.get('normalized')
+    if normalized:
+        return {
+            'id': normalized['id'],
+            'vector': normalized['vector'],
+            'fields': normalized['fields'],
+        }
+
+    raw_id = row.get('id')
+    if isinstance(raw_id, bool) or raw_id is None:
+        doc_id = ''
+    elif isinstance(raw_id, str):
+        doc_id = raw_id
+    else:
+        doc_id = str(raw_id)
+
+    vector = row.get('vector')
+    if not isinstance(vector, list):
+        vector = []
+    fields = row.get('fields')
+    if not isinstance(fields, dict):
+        fields = {}
+    return {'id': doc_id, 'vector': vector, 'fields': fields}
+
+
+# ------------------------------------------------------------
+#  路由 — 小批量导入
+# ------------------------------------------------------------
+
+@app.route('/api/collections/<name>/import/upload', methods=['POST'])
+@require_local_request
+def upload_import_file(name):
+    """
+    第一步：上传一次文件，服务端解析后缓存在内存，返回 token。
+
+    dry-run / commit 只带 token，不再重复上传文件。单文件上限 20MB。
+    """
+    client, err = require_client()
+    if err:
+        return err
+
+    uploaded = request.files.get('file')
+    if uploaded is None or not uploaded.filename:
+        return jsonify({'error': '请选择要导入的文件'}), 400
+
+    fmt, fmt_err = detect_import_format(uploaded.filename, request.form.get('format'))
+    if fmt_err:
+        return jsonify({'error': fmt_err}), 400
+
+    raw = uploaded.read(IMPORT_MAX_BYTES + 1)
+    if raw is None:
+        return jsonify({'error': '读取上传文件失败'}), 400
+    if len(raw) > IMPORT_MAX_BYTES:
+        return jsonify({
+            'error': f'文件超过 {IMPORT_MAX_BYTES // (1024 * 1024)}MB 上限',
+        }), 413
+
+    try:
+        text = raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return jsonify({'error': '文件不是 UTF-8 编码'}), 400
+
+    try:
+        rows, columns = parse_import_text(text, fmt)
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    if not rows:
+        return jsonify({'error': '文件中没有可导入的数据行'}), 400
+
+    try:
+        info_resp = client.describe(name)
+        ok, info = format_response(info_resp)
+        if not ok:
+            return jsonify({'error': str(info)}), 400
+        dimension = extract_dimension(info)
+        schema = extract_fields_schema(info)
+        vector_dtype = extract_vector_dtype(info)
+    except Exception as exc:
+        return jsonify({'error': f'读取集合信息失败：{exc}'}), 400
+
+    token = secrets.token_urlsafe(24)
+    session = {
+        'token': token,
+        'collection': name,
+        'filename': uploaded.filename,
+        'format': fmt,
+        'rows': rows,
+        'columns': columns,
+        'dimension': dimension,
+        'schema': schema,
+        'vector_dtype': vector_dtype,
+        'created_at': time.time(),
+        'status': 'uploaded',
+        'progress': None,
+        'failed_row_numbers': [],
+    }
+    with _import_lock:
+        _cleanup_import_sessions()
+        _import_sessions[token] = session
+
+    preview_rows = build_import_preview(session)
+    return jsonify({
+        'token': token,
+        'collection': name,
+        'filename': uploaded.filename,
+        'format': fmt,
+        'total_rows': len(rows),
+        'preview_count': len(preview_rows),
+        'preview_limit': IMPORT_PREVIEW_ROWS,
+        'columns': columns,
+        'rows': preview_rows,
+        'dimension': dimension,
+        'vector_dtype': vector_dtype,
+        'field_schema': schema,
+        'batch_size': IMPORT_BATCH_SIZE,
+        'modes': list(IMPORT_MODES),
+        'expires_in': IMPORT_SESSION_TTL,
+    })
+
+
+@app.route('/api/imports/<token>/dry-run', methods=['POST'])
+@require_local_request
+def dry_run_import(token):
+    """第二步：校验整个文件，返回带行号的错误清单（不写入）。"""
+    session = get_import_session(token)
+    if session is None:
+        return jsonify({'error': '导入会话不存在或已过期，请重新上传文件'}), 404
+    if session.get('status') == 'running':
+        return jsonify({'error': '导入正在进行中，请等待完成后再校验'}), 409
+
+    valid_rows, errors = validate_import_rows(session)
+    if session.get('status') != 'done':
+        session['status'] = 'validated'
+    capped, truncated = _cap_import_errors(errors)
+
+    return jsonify({
+        'token': token,
+        'total': len(session['rows']),
+        'valid': len(valid_rows),
+        'invalid': len(session['rows']) - len(valid_rows),
+        'error_count': len(errors),
+        'errors': capped,
+        'truncated': truncated,
+        'batch_size': IMPORT_BATCH_SIZE,
+        'batches': (len(valid_rows) + IMPORT_BATCH_SIZE - 1) // IMPORT_BATCH_SIZE,
+    })
+
+
+@app.route('/api/imports/<token>/commit', methods=['POST'])
+@require_local_request
+def commit_import(token):
+    """第三步：校验后后台分批写入；通过 /progress 轮询进度。"""
+    session = get_import_session(token)
+    if session is None:
+        return jsonify({'error': '导入会话不存在或已过期，请重新上传文件'}), 404
+
+    client, err = require_client()
+    if err:
+        return err
+
+    data = request.get_json(force=True, silent=True) or {}
+    mode = (data.get('mode') or 'insert').strip().lower()
+    if mode not in IMPORT_MODES:
+        return jsonify({'error': f'不支持的写入模式：{mode}（insert / upsert）'}), 400
+
+    with _import_lock:
+        if session.get('status') == 'running':
+            return jsonify({'error': '导入正在进行中，请勿重复提交'}), 409
+        if session.get('committed'):
+            return jsonify({'error': '该文件已经提交过；如需重试请重新上传失败行文件'}), 409
+        session['status'] = 'running'
+        session['committed'] = True
+        session['mode'] = mode
+
+    try:
+        collection = client.get(session['collection'])
+    except Exception as exc:
+        with _import_lock:
+            session['status'] = 'uploaded'
+            session['committed'] = False
+        return jsonify({'error': f'获取集合失败：{exc}'}), 400
+
+    try:
+        valid_rows, errors = validate_import_rows(session)
+    except Exception as exc:
+        with _import_lock:
+            session['status'] = 'uploaded'
+            session['committed'] = False
+        return jsonify({'error': f'校验导入数据失败：{exc}'}), 500
+
+    batches = (len(valid_rows) + IMPORT_BATCH_SIZE - 1) // IMPORT_BATCH_SIZE
+    validation_failures = [dict(item, stage='validate') for item in errors]
+    failed_rows = {item['row'] for item in errors}
+    capped, truncated = _cap_import_errors(validation_failures)
+
+    session['progress'] = {
+        'state': 'running',
+        'total': len(session['rows']),
+        'processed': len(session['rows']) - len(valid_rows),
+        'valid': len(valid_rows),
+        'invalid': len(session['rows']) - len(valid_rows),
+        'submitted': 0,
+        'failed': len(failed_rows),
+        'batches_total': batches,
+        'batches_done': 0,
+        'batch_size': IMPORT_BATCH_SIZE,
+        'mode': mode,
+        'error_count': len(validation_failures),
+        'errors': capped,
+        'truncated': truncated,
+        'verify': None,
+        'started_at': _now_iso(),
+    }
+
+    if not valid_rows:
+        session['failed_row_numbers'] = sorted(failed_rows)
+        session['status'] = 'done'
+        session['progress'].update({
+            'state': 'done',
+            'processed': len(session['rows']),
+            'verify': {'requested': [], 'confirmed': 0, 'missing': [], 'error': None},
+            'finished_at': _now_iso(),
+        })
+        return jsonify({
+            'token': token,
+            'state': 'done',
+            'total': len(session['rows']),
+            'valid': 0,
+            'invalid': len(session['rows']),
+            'batch_size': IMPORT_BATCH_SIZE,
+            'batches_total': 0,
+            'mode': mode,
+            'message': '没有通过校验的行，未写入任何文档',
+        }), 200
+
+    thread = threading.Thread(
+        target=_run_import_commit,
+        args=(session, collection, valid_rows, errors, mode),
+        daemon=True,
+    )
+    thread.start()
+
+    return jsonify({
+        'token': token,
+        'state': 'running',
+        'total': len(session['rows']),
+        'valid': len(valid_rows),
+        'invalid': len(session['rows']) - len(valid_rows),
+        'batch_size': IMPORT_BATCH_SIZE,
+        'batches_total': batches,
+        'mode': mode,
+        'message': '已开始分批写入，请轮询进度',
+    }), 202
+
+
+@app.route('/api/imports/<token>/progress')
+def import_progress(token):
+    """轮询导入进度与结果（含回读确认与失败明细）。"""
+    session = get_import_session(token)
+    if session is None:
+        return jsonify({'error': '导入会话不存在或已过期'}), 404
+
+    progress = session.get('progress') or {}
+    payload = dict(progress)
+    payload['token'] = token
+    payload['state'] = payload.get('state') or session.get('status') or 'uploaded'
+    payload['failed_rows_available'] = bool(session.get('failed_row_numbers'))
+    return safe_jsonify(payload)
+
+
+@app.route('/api/imports/<token>/failed')
+def download_import_failed(token):
+    """失败行下载为 JSONL，可直接再次上传做重试。"""
+    session = get_import_session(token)
+    if session is None:
+        return jsonify({'error': '导入会话不存在或已过期'}), 404
+    if session.get('status') == 'running':
+        return jsonify({'error': '导入尚未完成，失败行还未确定'}), 409
+
+    row_numbers = session.get('failed_row_numbers') or []
+    if not row_numbers:
+        return jsonify({'error': '本次导入没有失败行'}), 404
+
+    rows_by_number = {row['row']: row for row in session['rows']}
+    lines = []
+    for row_no in row_numbers:
+        row = rows_by_number.get(row_no)
+        if row is None:
+            continue
+        lines.append(json.dumps(_build_retry_doc(row), ensure_ascii=False))
+
+    payload = ('\n'.join(lines) + ('\n' if lines else '')).encode('utf-8')
+    safe_collection = re.sub(r'[^A-Za-z0-9._-]', '_', session['collection'])
+    filename = f'{safe_collection}-failed-{token[:8]}.jsonl'
+    return send_file(
+        io.BytesIO(payload),
+        mimetype='application/x-ndjson',
+        as_attachment=True,
+        download_name=filename,
+    )
+
+
+# ------------------------------------------------------------
+#  删除备份：写入 / 列表 / 恢复
+# ------------------------------------------------------------
+
+def get_backups_dir():
+    """备份目录固定在配置目录下的 backups/。"""
+    return os.path.join(get_config_dir(), BACKUP_DIR_NAME)
+
+
+def _safe_filename_part(value):
+    cleaned = re.sub(r'[^A-Za-z0-9._-]', '_', str(value or ''))
+    return cleaned[:64] or 'collection'
+
+
+def _canonical_backup_doc(doc):
+    """备份/恢复用的最小完整结构：id + vector + fields。"""
+    fields = doc.get('fields')
+    return {
+        'id': str(doc.get('id')),
+        'vector': doc.get('vector'),
+        'fields': fields if isinstance(fields, dict) else {},
+    }
+
+
+def _backup_meta_path(path):
+    return path[:-len(BACKUP_SUFFIX)] + '.json'
+
+
+def write_delete_backup(collection_name, docs):
+    """把待删除文档写入 backups/，返回备份元信息（文件名/集合/条数/时间）。"""
+    directory = get_backups_dir()
+    os.makedirs(directory, exist_ok=True)
+
+    stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+    filename = (
+        f'{BACKUP_PREFIX}{_safe_filename_part(collection_name)}-{stamp}-'
+        f'{secrets.token_hex(3)}{BACKUP_SUFFIX}'
+    )
+    path = os.path.join(directory, filename)
+
+    lines = [json.dumps(doc, ensure_ascii=False) for doc in docs]
+
+    fd, tmp_path = tempfile.mkstemp(prefix='.dvm-backup-', suffix='.tmp', dir=directory)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write('\n'.join(lines) + ('\n' if lines else ''))
+        restrict_file_permissions(tmp_path)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+    meta = {
+        'filename': filename,
+        'collection': collection_name,
+        'count': len(docs),
+        'created_at': _now_iso(),
+    }
+    write_json_config(_backup_meta_path(path), meta)
+    return meta
+
+
+def _count_backup_lines(path):
+    try:
+        with open(path, 'r', encoding='utf-8') as handle:
+            return sum(1 for line in handle if line.strip())
+    except OSError:
+        return None
+
+
+def _read_backup_meta(path):
+    try:
+        with open(_backup_meta_path(path), 'r', encoding='utf-8') as handle:
+            meta = json.load(handle)
+            return meta if isinstance(meta, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def list_delete_backups(collection_name=None):
+    """列出本机备份，按文件修改时间倒序。"""
+    directory = get_backups_dir()
+    if not os.path.isdir(directory):
+        return []
+
+    items = []
+    for name in os.listdir(directory):
+        if not name.startswith(BACKUP_PREFIX) or not name.endswith(BACKUP_SUFFIX):
+            continue
+        path = os.path.join(directory, name)
+        if not os.path.isfile(path):
+            continue
+
+        meta = _read_backup_meta(path)
+        collection = meta.get('collection')
+        if not isinstance(collection, str) or not collection:
+            collection = None
+        if collection_name and collection != collection_name:
+            continue
+
+        count = meta.get('count')
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            count = _count_backup_lines(path)
+
+        created_at = meta.get('created_at')
+        if not isinstance(created_at, str) or not created_at:
+            created_at = datetime.fromtimestamp(
+                os.path.getmtime(path)
+            ).astimezone().isoformat(timespec='seconds')
+
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = None
+        items.append({
+            'filename': name,
+            'collection': collection,
+            'count': count,
+            'created_at': created_at,
+            'size': size,
+            '_mtime': os.path.getmtime(path),
+        })
+
+    items.sort(key=lambda item: item['_mtime'], reverse=True)
+    for item in items:
+        item.pop('_mtime', None)
+    return items
+
+
+def _resolve_backup_file(filename):
+    """校验备份文件名，拒绝路径穿越，返回绝对路径。"""
+    name = os.path.basename(filename or '')
+    if name != filename or not name.startswith(BACKUP_PREFIX) or not name.endswith(BACKUP_SUFFIX):
+        raise ValueError('备份文件名不合法')
+    directory = os.path.realpath(get_backups_dir())
+    path = os.path.realpath(os.path.join(directory, name))
+    if os.path.dirname(path) != directory or not os.path.isfile(path):
+        raise ValueError('备份文件不存在')
+    return path
+
+
+def load_backup_docs(path):
+    """读取备份 JSONL，返回 (docs, parse_failures)。"""
+    docs, failures = [], []
+    with open(path, 'r', encoding='utf-8') as handle:
+        for line_no, raw in enumerate(handle, start=1):
+            if not raw.strip():
+                continue
+            try:
+                obj = json.loads(raw)
+            except ValueError as exc:
+                failures.append({
+                    'row': line_no, 'id': None, 'stage': 'backup',
+                    'code': 'parse_error', 'message': f'JSON 解析失败：{exc}',
+                })
+                continue
+            if not isinstance(obj, dict):
+                failures.append({
+                    'row': line_no, 'id': None, 'stage': 'backup',
+                    'code': 'parse_error', 'message': '每行必须是 JSON 对象',
+                })
+                continue
+
+            doc_id, id_err = _normalize_import_id(obj.get('id'))
+            vector = obj.get('vector')
+            fields = obj.get('fields')
+            if id_err:
+                failures.append({
+                    'row': line_no, 'id': None, 'stage': 'backup',
+                    'code': 'id_invalid', 'message': id_err,
+                })
+                continue
+            if not isinstance(vector, list) or not vector:
+                failures.append({
+                    'row': line_no, 'id': doc_id, 'stage': 'backup',
+                    'code': 'vector_invalid', 'message': '备份中的向量缺失或不是数组',
+                })
+                continue
+            if not isinstance(fields, dict):
+                failures.append({
+                    'row': line_no, 'id': doc_id, 'stage': 'backup',
+                    'code': 'fields_invalid', 'message': '备份中的 fields 不是对象',
+                })
+                continue
+
+            docs.append({
+                'row': line_no, 'id': doc_id, 'vector': vector, 'fields': fields,
+            })
+    return docs, failures
+
+
+@app.route('/api/backups')
+def list_backups_route():
+    """列出本机删除备份（可按 collection 过滤）。"""
+    collection = (request.args.get('collection') or '').strip() or None
+    return safe_jsonify({
+        'backups': list_delete_backups(collection),
+        'directory': get_backups_dir(),
+        'batch_size': IMPORT_BATCH_SIZE,
+    })
+
+
+@app.route('/api/backups/<filename>/restore', methods=['POST'])
+@require_local_request
+def restore_backup(filename):
+    """把备份文件按原样重新插入（复用导入的分批写入逻辑）。"""
+    client, err = require_client()
+    if err:
+        return err
+
+    try:
+        path = _resolve_backup_file(filename)
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+
+    data = request.get_json(force=True, silent=True) or {}
+    meta = _read_backup_meta(path)
+    collection_name = (
+        data.get('collection')
+        or meta.get('collection')
+        or ''
+    )
+    if not isinstance(collection_name, str) or not collection_name.strip():
+        return jsonify({'error': '无法确定要恢复到的集合'}), 400
+    collection_name = collection_name.strip()
+
+    try:
+        describe_resp = client.describe(collection_name)
+        ok, info = format_response(describe_resp)
+        if not ok:
+            return jsonify({'error': str(info)}), 400
+    except Exception as exc:
+        return jsonify({'error': f'读取集合信息失败：{exc}'}), 400
+
+    try:
+        docs, parse_failures = load_backup_docs(path)
+    except OSError as exc:
+        return jsonify({'error': f'读取备份文件失败：{exc}'}), 400
+
+    if not docs and not parse_failures:
+        return jsonify({'error': '备份文件没有可恢复的文档'}), 400
+
+    try:
+        collection = client.get(collection_name)
+        result = write_docs_in_batches(collection, docs, mode='insert')
+    except Exception as exc:
+        traceback.print_exc()
+        return jsonify({'error': f'恢复写入失败：{exc}'}), 500
+
+    failures = parse_failures + result['failures']
+    capped, truncated = _cap_import_errors(failures)
+    failed_rows = {item['row'] for item in failures}
+
+    return jsonify({
+        'message': (
+            f'恢复完成：提交 {result["submitted"]} 条，'
+            f'失败 {len(failed_rows)} 条'
+        ),
+        'collection': collection_name,
+        'total': len(docs) + len(parse_failures),
+        'submitted': result['submitted'],
+        'failed': len(failed_rows),
+        'batches': result['batches'],
+        'batch_size': IMPORT_BATCH_SIZE,
+        'errors': capped,
+        'truncated': truncated,
+        'backup': meta or {'filename': filename},
+    })
 
 
 # ============================================================
