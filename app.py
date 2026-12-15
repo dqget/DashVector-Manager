@@ -1105,6 +1105,10 @@ def query_collection(name):
 #  路由 — 向量可视化（PCA 降维）
 # ============================================================
 
+# 单次可视化最多拉取的向量数：同时约束查询开销与响应体大小
+MAX_VISUALIZE_TOPK = 500
+
+
 @app.route('/api/collections/<name>/visualize')
 def visualize_vectors(name):
     """获取向量 2D PCA 投影用于可视化"""
@@ -1116,6 +1120,7 @@ def visualize_vectors(name):
         return err
 
     topk = request.args.get('topk', 200, type=int)
+    topk = max(2, min(topk, MAX_VISUALIZE_TOPK))
 
     try:
         # 获取集合维度
@@ -1151,25 +1156,24 @@ def visualize_vectors(name):
         if len(vectors) < 2:
             return jsonify({'error': f'向量数量不足（{len(vectors)}），至少需要 2 个'}), 400
 
-        # PCA 降维至 2D
+        # PCA 降维至 2D：对 n×d 样本矩阵直接做 SVD，
+        # 避免 d×d 协方差矩阵与 O(d^3) 特征分解（d 可达 1536/3072）
         arr = np.array(vectors, dtype=float)
         mean = np.mean(arr, axis=0)
         centered = arr - mean
 
         n_features = centered.shape[1]
         if n_features > 1:
-            cov = np.cov(centered.T)
-            eigenvalues, eigenvectors = np.linalg.eigh(cov)
-            # 按特征值降序排列
-            idx = np.argsort(eigenvalues)[::-1]
-            top_2 = eigenvectors[:, idx[:2]]
-            projected = centered @ top_2
+            # centered = U · diag(S) · Vt，主成分得分 = U[:, :2] * S[:2]
+            u, s, _ = np.linalg.svd(centered, full_matrices=False)
+            projected = u[:, :2] * s[:2]
 
-            pos_var = eigenvalues[eigenvalues > 0]
-            total_var = float(np.sum(pos_var)) if len(pos_var) > 0 else 1.0
+            # 方差贡献 = S²；比例与协方差特征值一致
+            variances = s ** 2
+            total_var = float(np.sum(variances))
             explained_var = [
-                float(eigenvalues[idx[0]] / total_var * 100) if total_var > 0 else 0.0,
-                float(eigenvalues[idx[1]] / total_var * 100) if total_var > 0 else 0.0
+                float(variances[0] / total_var * 100) if total_var > 0 else 0.0,
+                float(variances[1] / total_var * 100) if total_var > 0 else 0.0
             ]
         else:
             projected = np.column_stack([centered[:, 0], np.zeros(len(centered))])
