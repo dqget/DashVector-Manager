@@ -1861,23 +1861,105 @@ def collection_stats(name):
 #  路由 — 文档管理
 # ============================================================
 
+# 单次随机采样的 TopK 上限：文档列表与可视化共用同一规则，
+# 避免前端可选值超过服务端实际能力。
+SAMPLE_TOPK_LIMIT = 500
+# 兼容既有命名（可视化历史上使用该常量）
+MAX_VISUALIZE_TOPK = SAMPLE_TOPK_LIMIT
+
+
+def clamp_sample_topk(raw_topk, default=100, minimum=1):
+    """把请求的 TopK 收敛到服务端允许范围，非法值回落默认值。"""
+    try:
+        value = int(raw_topk)
+    except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(value, SAMPLE_TOPK_LIMIT))
+
+
+def build_sample_meta(collection_name, topk, filter_cond=None,
+                      sampled=True, method='random_vector_topk', seed=None):
+    """三条取数路径共用的采样元信息，字段固定，前端只解析这一套。"""
+    return {
+        'collection': collection_name,
+        'topk': topk,
+        'seed': seed,
+        'filter': filter_cond or None,
+        'sampled': sampled,
+        'method': method,
+    }
+
+
+def get_collection_total_docs(collection):
+    """
+    尽力读取集合文档总数，仅用于区分“集合确实为空”与“采样未命中”。
+    读取失败返回 None，不影响主流程。
+    """
+    try:
+        ok, output = format_response(collection.stats())
+    except Exception:
+        return None
+    if not ok:
+        return None
+    if not isinstance(output, dict):
+        try:
+            output = to_jsonable(output)
+        except Exception:
+            return None
+    if not isinstance(output, dict):
+        return None
+    for key in ('total_doc_count', 'total_docs', 'total', 'count', 'doc_count'):
+        value = output.get(key)
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            total = int(value)
+        except (TypeError, ValueError):
+            continue
+        if total >= 0:
+            return total
+    return None
+
+
+def classify_docs_empty_reason(collection, filter_cond, doc_count):
+    """
+    区分文档页的三种空结果：
+    - filter_no_match：有过滤条件但无匹配
+    - collection_empty：无过滤且集合内没有任何文档
+    - sample_no_hit：无过滤、集合非空，但本次随机采样未命中
+
+    有过滤条件时优先归因为过滤无匹配；无过滤且读不到总数时，
+    按“集合为空”兜底（无过滤都查不到任何文档，实际等同空集合）。
+    """
+    if doc_count > 0:
+        return None
+    if filter_cond:
+        return 'filter_no_match'
+    total = get_collection_total_docs(collection)
+    if total == 0:
+        return 'collection_empty'
+    if total and total > 0:
+        return 'sample_no_hit'
+    return 'collection_empty'
+
+
 @app.route('/api/collections/<name>/docs')
 def fetch_docs(name):
     """
     浏览文档 — 使用随机向量查询获取文档列表
     DashVector 无直接 "列出全部文档" API，
-    此处用随机向量 + topk 模拟分页浏览。
+    此处用随机向量 + topk 获取采样结果。
 
     注意：返回的是"随机中心点的 TopK 近邻"采样结果，
     既不是全量列表，也不可复现（每次随机中心不同）。
-    响应中通过 sampled / sample_method / sample_note 明确标识，
-    避免调用方（前端）把它当成全量数据。
+    响应中通过统一的采样元信息（sampled / method / seed / filter 等）
+    与 empty_reason 明确标识，避免调用方（前端）误判。
     """
     client, err = require_client()
     if err:
         return err
 
-    topk = request.args.get('topk', 100, type=int)
+    topk = clamp_sample_topk(request.args.get('topk', 100, type=int), default=100, minimum=1)
     filter_cond = (request.args.get('filter') or '').strip()
     if filter_cond:
         filter_err = validate_filter_expression(filter_cond)
@@ -1905,16 +1987,22 @@ def fetch_docs(name):
 
         if ok:
             docs = results if isinstance(results, list) else []
-            return safe_jsonify({
+            payload = build_sample_meta(
+                name, topk, filter_cond,
+                sampled=True, method='random_vector_topk'
+            )
+            payload.update({
                 'docs': docs,
                 'dimension': dimension,
                 'count': len(docs),
-                'topk': topk,
-                'sampled': True,
+                # 兼容既有字段
                 'sample_method': 'random_vector_topk',
                 'sample_note': ('随机采样（以随机向量取 TopK 近邻）：仅覆盖集合中的部分文档，'
-                                '每次刷新结果可能不同，不代表全量数据')
+                                '不代表全量数据；TopK 与过滤条件不变时刷新仍会重新采样，结果可能不同'),
+                # 空结果归因：filter_no_match / collection_empty / sample_no_hit
+                'empty_reason': classify_docs_empty_reason(collection, filter_cond, len(docs)),
             })
+            return safe_jsonify(payload)
         else:
             return jsonify({'error': results}), 400
     except Exception as e:
@@ -2019,7 +2107,8 @@ def query_collection(name):
     try:
         collection = client.get(name)
 
-        kwargs = {'topk': int(topk), 'include_vector': include_vector}
+        topk_value = int(topk)
+        kwargs = {'topk': topk_value, 'include_vector': include_vector}
         if filter_cond:
             kwargs['filter'] = filter_cond
 
@@ -2037,7 +2126,12 @@ def query_collection(name):
         ok, results = format_response(resp)
         if ok:
             result_list = results if isinstance(results, list) else []
-            return safe_jsonify({'results': result_list})
+            payload = build_sample_meta(
+                name, topk_value, filter_cond,
+                sampled=False, method='exact_query'
+            )
+            payload['results'] = result_list
+            return safe_jsonify(payload)
         else:
             return jsonify({'error': results}), 400
     except Exception as e:
@@ -2049,10 +2143,6 @@ def query_collection(name):
 #  路由 — 向量可视化（PCA 降维）
 # ============================================================
 
-# 单次可视化最多拉取的向量数：同时约束查询开销与响应体大小
-MAX_VISUALIZE_TOPK = 500
-
-
 @app.route('/api/collections/<name>/visualize')
 def visualize_vectors(name):
     """获取向量 2D PCA 投影用于可视化"""
@@ -2063,8 +2153,8 @@ def visualize_vectors(name):
     if err:
         return err
 
-    topk = request.args.get('topk', 200, type=int)
-    topk = max(2, min(topk, MAX_VISUALIZE_TOPK))
+    # 与文档列表共用 SAMPLE_TOPK_LIMIT / clamp_sample_topk 规则
+    topk = clamp_sample_topk(request.args.get('topk', 200, type=int), default=200, minimum=2)
 
     try:
         # 获取集合维度
@@ -2132,12 +2222,17 @@ def visualize_vectors(name):
                 'fields': fields_list[i]
             })
 
-        return safe_jsonify({
+        payload = build_sample_meta(
+            name, topk, None,
+            sampled=True, method='random_vector_topk'
+        )
+        payload.update({
             'points': points,
             'explained_variance': explained_var,
             'total_docs': len(vectors),
             'dimension': dimension
         })
+        return safe_jsonify(payload)
     except Exception as e:
         traceback.print_exc()
         return jsonify({'error': str(e)}), 500
