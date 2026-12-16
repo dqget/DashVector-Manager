@@ -517,6 +517,179 @@ def cleanup_update_files(final=False):
 
 
 # ============================================================
+#  使用情况 — GitHub Release 累计下载量（只读公开统计）
+# ============================================================
+
+# 匿名调用 GitHub API（未认证限流 60 次/小时）：10 分钟进程内缓存让正常浏览只发一次请求
+STATS_CACHE_TTL = 600
+STATS_TIMEOUT = 5
+STATS_SOURCE = 'github_releases'
+STATS_RELEASES_URL = f'https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=100'
+
+# 统计只信任 GitHub API 主机：沿用更新下载那套"HTTPS + 主机白名单"思路
+ALLOWED_STATS_HOSTS = {'api.github.com'}
+
+# 与 _release_cache（最新版本，60 秒）语义不同：这里是"累计下载量"，单独缓存互不复用
+_download_stats_cache = {'time': 0.0, 'data': None}
+_download_stats_lock = threading.Lock()
+
+
+class StatsSourceError(RuntimeError):
+    """统计源地址不可信（非 HTTPS 或主机不在白名单）"""
+
+
+def _validate_stats_url(url):
+    """只放行 HTTPS + api.github.com，避免统计请求被引向任意主机"""
+    parsed = urllib.parse.urlsplit(url or '')
+    host = (parsed.hostname or '').lower()
+    if parsed.scheme != 'https':
+        raise StatsSourceError(f'统计源地址不是 HTTPS：{url}')
+    if host not in ALLOWED_STATS_HOSTS:
+        raise StatsSourceError(
+            f'统计源主机未列入白名单（实际 {host or "空"}，允许 '
+            f'{"/".join(sorted(ALLOWED_STATS_HOSTS))}）：{url}')
+    return url
+
+
+class _StatsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """仓库改名等重定向逐跳复用同一校验，防止跳转到非白名单主机"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_stats_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_STATS_OPENER = urllib.request.build_opener(_StatsRedirectHandler())
+
+
+def _open_stats_url(url, timeout=STATS_TIMEOUT, headers=None):
+    """带 URL 校验的统计请求入口（测试可 monkeypatch）"""
+    _validate_stats_url(url)
+    req = urllib.request.Request(
+        url, headers=headers or {'User-Agent': 'DashVector-Manager'})
+    return _STATS_OPENER.open(req, timeout=timeout)
+
+
+def _asset_download_count(asset):
+    """资产的下载数：只接受非负整数；缺失或类型异常返回 None（由调用方跳过）"""
+    if not isinstance(asset, dict):
+        return None
+    count = asset.get('download_count')
+    if isinstance(count, bool) or not isinstance(count, int):
+        return None
+    return count if count >= 0 else None
+
+
+def summarize_release_downloads(releases):
+    """
+    汇总 Releases 列表的资产下载量（纯函数，不发请求、不碰缓存）。
+      - 每个 Release 一条：tag、发布时间、各资产名与下载数、该 Release 合计；
+      - 缺 download_count 的资产直接跳过，不计入任何合计；
+      - 空列表返回 total_downloads=0 与空分项（available 由路由层补 True）。
+    """
+    items = []
+    total = 0
+    for release in releases or []:
+        if not isinstance(release, dict):
+            continue
+        assets = []
+        release_total = 0
+        for asset in release.get('assets') or []:
+            count = _asset_download_count(asset)
+            if count is None:
+                continue
+            assets.append({
+                'name': str(asset.get('name') or ''),
+                'download_count': count,
+            })
+            release_total += count
+        items.append({
+            'tag': str(release.get('tag_name') or ''),
+            'published_at': release.get('published_at'),
+            'downloads': release_total,
+            'assets': assets,
+        })
+        total += release_total
+    return {'total_downloads': total, 'releases': items}
+
+
+STATS_FAILURE_MESSAGES = {
+    'rate_limited': 'GitHub 接口限流（未认证请求每小时 60 次），请稍后重试',
+    'network_error': '无法连接 GitHub，请检查网络后重试',
+    'bad_response': 'GitHub 返回内容无法解析',
+    'source_blocked': '统计源地址被拒绝（仅允许 api.github.com）',
+    'upstream_error': 'GitHub 返回异常，请稍后重试',
+}
+
+
+def _download_stats_unavailable(reason, detail=None):
+    """降级返回体：available=false + 原因，字段与成功时对齐，前端不必区分两套结构"""
+    return {
+        'available': False,
+        'reason': reason,
+        'error': detail or STATS_FAILURE_MESSAGES.get(reason, '下载统计暂不可用'),
+        'total_downloads': None,
+        'releases': [],
+        'source': STATS_SOURCE,
+        'repo': GITHUB_REPO,
+        'fetched_at': _now_iso(),
+        'cached': False,
+    }
+
+
+def _fetch_releases_for_stats():
+    """匿名拉取 Releases 列表（不带 token；测试可 monkeypatch）"""
+    headers = {
+        'User-Agent': 'DashVector-Manager',
+        'Accept': 'application/vnd.github+json',
+    }
+    with _open_stats_url(STATS_RELEASES_URL, timeout=STATS_TIMEOUT, headers=headers) as resp:
+        payload = json.loads(resp.read().decode('utf-8'))
+    if not isinstance(payload, list):
+        raise ValueError('GitHub Releases 响应不是列表')
+    return payload
+
+
+def fetch_download_stats():
+    """
+    获取 GitHub Release 累计下载量。
+      - 10 分钟进程内缓存，同进程多次调用只发一次上游请求（cached=true）；
+      - 只缓存成功结果：失败不缓存，前端"重试"能立刻重新请求；
+      - 任何上游异常都降级为 available=false + reason，不向路由抛 500。
+    """
+    now = time.time()
+    with _download_stats_lock:
+        cached = _download_stats_cache['data']
+        if cached is not None and now - _download_stats_cache['time'] < STATS_CACHE_TTL:
+            return dict(cached, cached=True)
+
+        try:
+            data = summarize_release_downloads(_fetch_releases_for_stats())
+        except urllib.error.HTTPError as exc:
+            # GitHub 匿名限流以 403（部分场景 429）返回
+            reason = 'rate_limited' if exc.code in (403, 429) else 'upstream_error'
+            return _download_stats_unavailable(reason, f'GitHub 返回 HTTP {exc.code}')
+        except StatsSourceError as exc:
+            return _download_stats_unavailable('source_blocked', str(exc))
+        except (urllib.error.URLError, OSError) as exc:
+            return _download_stats_unavailable('network_error', f'访问 GitHub 失败：{exc}')
+        except (ValueError, TypeError):
+            return _download_stats_unavailable('bad_response')
+
+        payload = dict(data)
+        payload.update({
+            'available': True,
+            'source': STATS_SOURCE,
+            'repo': GITHUB_REPO,
+            'fetched_at': _now_iso(),
+            'cached': False,
+        })
+        _download_stats_cache['time'] = now
+        _download_stats_cache['data'] = payload
+        return dict(payload)
+
+
+# ============================================================
 #  本地请求校验（挡掉跨站触发更新/打开链接）
 # ============================================================
 
@@ -4619,6 +4792,16 @@ def generate_random_vector(dimension):
 def get_version():
     """返回当前应用版本号"""
     return jsonify({'version': APP_VERSION})
+
+
+@app.route('/api/stats/downloads')
+def download_stats_route():
+    """
+    GitHub Release 累计下载量（「设置 - 关于」里的使用情况区块）。
+    只读公开统计：上游限流 / 超时 / 返回异常一律降级为 available=false + reason，
+    状态码仍为 200，既不让统计拖垮其它接口，也不触发前端全局错误处理。
+    """
+    return jsonify(fetch_download_stats())
 
 
 @app.route('/api/check_update')
