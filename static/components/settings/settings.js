@@ -5,7 +5,7 @@
  *
  * 功能：
  *   - 颜色主题：跟随系统 / 亮色 / 暗色，即时生效、平滑过渡、localStorage 持久化
- *   - 关于页：版本信息、检查更新（内联状态反馈）、使用情况（GitHub 下载统计）、可配置的外部链接列表
+ *   - 关于页：版本信息、检查更新（内联状态反馈）、可配置的外部链接列表
  *   - 设置弹窗：左侧导航 + 右侧内容页，自带样式与响应式布局
  *
  * 依赖：
@@ -44,9 +44,6 @@ window.DVMSettings = (function () {
     let media = null;         // prefers-color-scheme 媒体查询
     let animTimer = null;     // 主题过渡类移除定时器
     let lastUpdateResult = null;   // 最近一次检查更新结果缓存
-    let statsState = 'idle';  // 下载统计：idle / loading / ok / error
-    let statsData = null;     // 最近一次成功的下载统计
-    let statsError = '';      // 失败时的展示文案
 
     const DEFAULT_CHECK_MSG = '点击"检查更新"获取最新版本信息';
 
@@ -176,14 +173,6 @@ window.DVMSettings = (function () {
                                 </div>
                                 <button class="dvm-btn dvm-btn-primary dvm-check-btn">检查更新</button>
                             </div>
-                            <div class="dvm-group-title">使用情况</div>
-                            <div class="dvm-stats-card">
-                                <div class="dvm-stats-value">正在获取下载统计…</div>
-                                <div class="dvm-stats-meta">数据来自 GitHub 公开统计</div>
-                                <div class="dvm-stats-list"></div>
-                                <div class="dvm-stats-note">下载次数来自 GitHub Release 资产的统计，不等于使用人数。</div>
-                                <button class="dvm-btn dvm-stats-retry" hidden>重试</button>
-                            </div>
                             <div class="dvm-group-title">链接</div>
                             <div class="dvm-link-list">${linksHtml}</div>
                         </div>
@@ -210,9 +199,6 @@ window.DVMSettings = (function () {
         // 检查更新
         root.querySelector('.dvm-check-btn').onclick = checkUpdate;
 
-        // 下载统计失败后的重试
-        root.querySelector('.dvm-stats-retry').onclick = loadDownloadStats;
-
         // 外部链接
         root.querySelectorAll('.dvm-link-item').forEach(btn =>
             btn.onclick = () => openExternalLink(btn));
@@ -224,8 +210,6 @@ window.DVMSettings = (function () {
             b.classList.toggle('active', b.dataset.tab === tab));
         root.querySelectorAll('.dvm-settings-pane').forEach(p =>
             p.classList.toggle('active', p.dataset.pane === tab));
-        // 仅在首次进入关于页时自动拉取；失败后不自动重试，交给用户点「重试」
-        if (tab === 'about' && statsState === 'idle') loadDownloadStats();
     }
 
     function renderThemeCards() {
@@ -284,105 +268,6 @@ window.DVMSettings = (function () {
         renderUpdateStatus();
     }
 
-    /* ---------------- 使用情况：GitHub Release 累计下载量 ---------------- */
-
-    function formatStatsTime(iso) {
-        if (!iso) return '未知时间';
-        const date = new Date(iso);
-        if (Number.isNaN(date.getTime())) return String(iso);
-        const pad = n => String(n).padStart(2, '0');
-        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
-            `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-    }
-
-    /** 把后端降级原因翻译成用户能看懂的说明（限流单独提示） */
-    function describeStatsFailure(data) {
-        const reason = data && data.reason;
-        if (reason === 'rate_limited') {
-            return 'GitHub 接口已限流（未认证请求每小时 60 次），请稍后重试';
-        }
-        if (reason === 'network_error') {
-            return '无法连接 GitHub，请检查网络后重试';
-        }
-        if (reason === 'bad_response') {
-            return 'GitHub 返回内容无法解析，请稍后重试';
-        }
-        const detail = data && data.error;
-        return detail ? `获取失败：${detail}` : '获取下载统计失败，请稍后重试';
-    }
-
-    /** 三种状态（加载中 / 成功 / 失败或限流）就地渲染，避免用 0 冒充结果 */
-    function renderDownloadStats() {
-        const card = root.querySelector('.dvm-stats-card');
-        const valueEl = root.querySelector('.dvm-stats-value');
-        const metaEl = root.querySelector('.dvm-stats-meta');
-        const listEl = root.querySelector('.dvm-stats-list');
-        const retry = root.querySelector('.dvm-stats-retry');
-        if (!card) return;
-
-        card.classList.toggle('err', statsState === 'error');
-        retry.hidden = statsState !== 'error';
-        retry.disabled = false;
-        listEl.textContent = '';
-
-        if (statsState === 'idle') {
-            valueEl.textContent = '尚未获取下载统计';
-            metaEl.textContent = '数据来自 GitHub 公开统计';
-            return;
-        }
-        if (statsState === 'loading') {
-            valueEl.innerHTML = '<span class="dvm-spinner-mini"></span> 正在获取下载统计…';
-            metaEl.textContent = '数据来自 GitHub 公开统计';
-            return;
-        }
-        if (statsState === 'error') {
-            valueEl.textContent = '下载统计暂不可用';
-            metaEl.textContent = statsError;
-            return;
-        }
-
-        const data = statsData || {};
-        const total = Number(data.total_downloads) || 0;
-        valueEl.textContent = `累计下载 ${total.toLocaleString('zh-CN')} 次`;
-        metaEl.textContent =
-            `数据来自 GitHub 公开统计 · 更新于 ${formatStatsTime(data.fetched_at)}` +
-            (data.cached ? '（缓存）' : '');
-
-        // 按 Release 的分项：只列有下载数的版本，标签用 textContent 注入，避免上游内容当 HTML
-        (data.releases || []).filter(r => r && Number(r.downloads) > 0).forEach(r => {
-            const row = document.createElement('div');
-            row.className = 'dvm-stats-row';
-            const tag = document.createElement('span');
-            tag.textContent = r.tag || '（无标签）';
-            const count = document.createElement('span');
-            count.textContent = `${Number(r.downloads).toLocaleString('zh-CN')} 次`;
-            row.appendChild(tag);
-            row.appendChild(count);
-            listEl.appendChild(row);
-        });
-    }
-
-    /** 拉取下载统计（失败就地展示 + 重试按钮，不弹 toast、不影响其它设置项） */
-    async function loadDownloadStats() {
-        if (statsState === 'loading') return;
-        statsState = 'loading';
-        renderDownloadStats();
-        try {
-            const data = await opts.api.get('/api/stats/downloads');
-            if (data && data.available) {
-                statsData = data;
-                statsState = 'ok';
-            } else {
-                statsError = describeStatsFailure(data);
-                statsState = 'error';
-            }
-        } catch (e) {
-            statsError = `请求失败：${e.message || e}`;
-            statsState = 'error';
-        }
-        renderDownloadStats();
-    }
-
     /** 外部链接按钮：加载态指示 + 异常兜底（失败时给出可手动访问的地址） */
     async function openExternalLink(btn) {
         const url = btn.dataset.url;
@@ -403,7 +288,6 @@ window.DVMSettings = (function () {
 
     /* ---------------- 开放接口 ---------------- */
     function open(tab) {
-        renderDownloadStats();
         switchTab(tab || 'appearance');
         renderThemeCards();
         renderVersion();
