@@ -117,7 +117,16 @@ UPDATE_TAG_PATTERN = re.compile(r'^[A-Za-z0-9._-]+$')
 UPDATE_CLIENT_HEADER = 'X-DVM-Client'       # 自定义头：触发预检，挡掉跨站提交
 
 # 下载地址只允许 HTTPS + 固定主机；重定向逐跳复用同一校验
-ALLOWED_UPDATE_HOSTS = {'github.com', 'objects.githubusercontent.com', 'api.github.com'}
+# release-assets.githubusercontent.com：GitHub 已把 Release 资产 302 到该主机
+# （SHA256SUMS 与 exe 都先 302 到这里再返回内容），缺少它会让更新在取清单时即被拒绝
+ALLOWED_UPDATE_HOSTS = {
+    'github.com',
+    'api.github.com',
+    'objects.githubusercontent.com',        # 旧版资产重定向域名，保留兼容
+    'release-assets.githubusercontent.com',  # 当前 Release 资产重定向域名
+}
+
+update_logger = logging.getLogger('dashvector.update')
 
 _update_lock = threading.RLock()
 
@@ -203,8 +212,14 @@ _release_cache = {'time': 0, 'data': None}
 def _validate_update_url(url):
     """只放行 HTTPS + 白名单主机，防止明文降级与任意主机下载"""
     parsed = urllib.parse.urlsplit(url or '')
-    if parsed.scheme != 'https' or (parsed.hostname or '').lower() not in ALLOWED_UPDATE_HOSTS:
-        raise UpdateError(f'更新地址不在允许的 HTTPS 范围内：{url}')
+    host = (parsed.hostname or '').lower()
+    if parsed.scheme != 'https':
+        raise UpdateError(
+            f'更新地址不是 HTTPS（实际 scheme={parsed.scheme or "空"}，要求 https）：{url}')
+    if host not in ALLOWED_UPDATE_HOSTS:
+        raise UpdateError(
+            f'更新地址主机未列入白名单（实际 {host or "空"}，允许 '
+            f'{"/".join(sorted(ALLOWED_UPDATE_HOSTS))}）：{url}')
     return url
 
 
@@ -212,7 +227,16 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     """GitHub 资产会 302 到对象存储：每一跳都重新校验 scheme 与主机"""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        _validate_update_url(newurl)
+        prev_host = urllib.parse.urlsplit(req.full_url).hostname or '空'
+        next_host = urllib.parse.urlsplit(newurl).hostname or '空'
+        try:
+            _validate_update_url(newurl)
+        except UpdateError as exc:
+            update_logger.error('更新下载重定向被拒绝（HTTP %s：%s -> %s）：%s',
+                                code, prev_host, next_host, exc)
+            raise UpdateError(
+                f'重定向被拒绝（HTTP {code}：{prev_host} -> {next_host}）：{exc}') from exc
+        update_logger.info('更新下载重定向（HTTP %s：%s -> %s）', code, prev_host, next_host)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -306,20 +330,27 @@ def _parse_sha256sums(text):
 
 def _read_checksums(release, tag):
     """下载并解析 Release 附带的 SHA256SUMS（API 与 atom 路径共用）"""
-    asset = next((a for a in release.get('assets', [])
-                  if a.get('name') == UPDATE_CHECKSUMS_NAME), None)
+    assets = release.get('assets') or []
+    asset = next((a for a in assets if a.get('name') == UPDATE_CHECKSUMS_NAME), None)
     if asset is not None:
         url = asset.get('browser_download_url') or ''
+    elif assets:
+        # 资产列表存在却没有精确同名的清单：直接报出实际资产名，避免退化成 404 的模糊报错
+        names = ', '.join(sorted(str(a.get('name')) for a in assets))
+        raise UpdateError(
+            f'Release {tag} 中没有名为 {UPDATE_CHECKSUMS_NAME} 的资产（实际资产：{names}）')
     else:
+        # atom 回退不含资产信息：按固定命名规则拼地址，哈希仍从 SHA256SUMS 取
         url = f'https://github.com/{GITHUB_REPO}/releases/download/{tag}/{UPDATE_CHECKSUMS_NAME}'
     try:
         with _open_update_url(url, timeout=15) as resp:
             raw = resp.read(UPDATE_CHECKSUMS_MAX_BYTES + 1)
+    except UpdateError:
+        raise           # URL / 重定向被拒：原始报文已带主机与白名单信息
     except Exception as exc:
-        raise UpdateError(
-            f'未能获取 SHA256SUMS 校验清单（{exc}），已拒绝自动更新，请前往 Release 页面手动下载') from exc
+        raise UpdateError(f'请求 {url} 失败：{exc}') from exc
     if len(raw) > UPDATE_CHECKSUMS_MAX_BYTES:
-        raise UpdateError('校验清单异常（超出大小上限），已拒绝自动更新，请前往 Release 页面手动下载')
+        raise UpdateError('校验清单异常（超出大小上限）')
     return _parse_sha256sums(raw.decode('utf-8', 'replace'))
 
 
@@ -342,6 +373,8 @@ def _download_update_worker():
     """后台下载最新版 Windows 安装包到 exe 同目录（.new 结尾），校验通过才落盘"""
     dest = os.path.join(get_base_dir(), UPDATE_ASSET_NAME + '.new')
     part = dest + '.part'
+    step = '获取最新 Release 信息'
+    download_url = ''
     try:
         release = fetch_latest_release()
         tag = _normalize_tag(release.get('tag_name') or '')
@@ -362,54 +395,68 @@ def _download_update_worker():
             asset_digest = None
 
         if asset_size > UPDATE_MAX_BYTES:
-            raise UpdateError('安装包超出大小上限（200MB），已放弃自动更新')
+            raise UpdateError(f'安装包 {asset_size} 字节，超出上限 {UPDATE_MAX_BYTES} 字节')
 
+        step = '获取 SHA256SUMS 校验清单'
+        update_logger.info('开始更新 v%s -> v%s，安装包 %s', APP_VERSION, version, download_url)
         expect_sha256 = _read_checksums(release, tag).get(UPDATE_ASSET_NAME)
         if not expect_sha256:
             # 没有校验清单就不自动安装，避免运行未经完整性校验的二进制
-            raise UpdateError('Release 未提供 SHA256SUMS 校验清单，已拒绝自动更新，请前往 Release 页面手动下载')
+            raise UpdateError(f'校验清单中没有 {UPDATE_ASSET_NAME} 的哈希记录')
         if asset_digest and asset_digest != expect_sha256:
-            raise UpdateError('安装包校验信息不一致（digest 与 SHA256SUMS 不符），已放弃自动更新')
+            raise UpdateError(
+                f'安装包 digest 与校验清单不一致（API digest={asset_digest}，'
+                f'SHA256SUMS={expect_sha256}）')
 
         # 清理上一轮可能残留的包，避免把旧文件当成新下载
         _remove_file(part)
         _remove_file(dest)
 
+        step = '下载安装包'
         sha = hashlib.sha256()
         done = 0
-        with _open_update_url(download_url, timeout=120) as resp, open(part, 'wb') as f:
-            raw_length = resp.headers.get('Content-Length')
-            total = int(raw_length) if str(raw_length or '').isdigit() else 0
-            if total > UPDATE_MAX_BYTES:
-                raise UpdateError('安装包超出大小上限（200MB），已放弃自动更新')
-            while True:
-                chunk = resp.read(256 * 1024)
-                if not chunk:
-                    break
-                done += len(chunk)
-                if done > UPDATE_MAX_BYTES:
-                    raise UpdateError('安装包超出大小上限（200MB），已中止下载')
-                f.write(chunk)
-                sha.update(chunk)
-                UpdateState.progress = round(done * 100 / total, 1) if total else -1
+        try:
+            out_file = open(part, 'wb')
+        except OSError as exc:
+            raise UpdateError(f'无法写入 {part}（目录不可写或磁盘已满）：{exc}') from exc
+        with out_file as f:
+            with _open_update_url(download_url, timeout=120) as resp:
+                raw_length = resp.headers.get('Content-Length')
+                total = int(raw_length) if str(raw_length or '').isdigit() else 0
+                if total > UPDATE_MAX_BYTES:
+                    raise UpdateError(f'安装包 Content-Length={total} 字节，超出上限 {UPDATE_MAX_BYTES} 字节')
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    done += len(chunk)
+                    if done > UPDATE_MAX_BYTES:
+                        raise UpdateError(f'已下载 {done} 字节，超出上限 {UPDATE_MAX_BYTES} 字节')
+                    f.write(chunk)
+                    sha.update(chunk)
+                    UpdateState.progress = round(done * 100 / total, 1) if total else -1
 
+        step = '校验安装包'
         if asset_size and done != asset_size:
-            raise UpdateError(f'安装包大小校验失败（期望 {asset_size} 字节，实际 {done} 字节）')
+            raise UpdateError(f'大小不符（期望 {asset_size} 字节，实际 {done} 字节）')
         actual_sha256 = sha.hexdigest()
         if actual_sha256 != expect_sha256:
-            raise UpdateError('安装包校验失败（sha256 不匹配），已放弃本次更新')
+            raise UpdateError(f'sha256 不符（期望 {expect_sha256}，实际 {actual_sha256}）')
         with open(part, 'rb') as f:
             if f.read(2) != b'MZ':
-                raise UpdateError('安装包格式异常（不是有效的 Windows 可执行文件）')
+                raise UpdateError('文件不以 PE 头 MZ 开头，不是有效的 Windows 可执行文件')
 
         os.replace(part, dest)
+        update_logger.info('更新包已就绪：v%s sha256=%s size=%s', version, expect_sha256, done)
         _set_update_state(
             status='downloaded', progress=100, error=None,
             version=version, sha256=expect_sha256, size=done)
     except Exception as exc:
         _remove_file(part)
         _remove_file(dest)
-        _set_update_state(status='error', error=str(exc))
+        message = f'{step}失败：{exc}'
+        update_logger.error('自动更新中止 - %s（安装包地址：%s）', message, download_url or '无')
+        _set_update_state(status='error', error=message)
 
 
 def _verify_update_file(path, expect_sha256, expect_size):
@@ -422,11 +469,13 @@ def _verify_update_file(path, expect_sha256, expect_size):
         actual_size = os.path.getsize(path)
         if actual_size != expect_size:
             raise UpdateError(f'安装包大小校验失败（期望 {expect_size} 字节，实际 {actual_size} 字节），请重新下载')
-    if _sha256_file(path) != expect_sha256:
-        raise UpdateError('安装包校验失败（sha256 不匹配），请重新下载')
+    actual_sha256 = _sha256_file(path)
+    if actual_sha256 != expect_sha256:
+        raise UpdateError(
+            f'安装包校验失败（sha256 期望 {expect_sha256}，实际 {actual_sha256}），请重新下载')
     with open(path, 'rb') as f:
         if f.read(2) != b'MZ':
-            raise UpdateError('安装包格式异常（不是有效的 Windows 可执行文件），请重新下载')
+            raise UpdateError('安装包格式异常（首字节不是 PE 头 MZ，不是有效的 Windows 可执行文件），请重新下载')
 
 
 def _schedule_restart(exe):
@@ -4664,15 +4713,26 @@ def apply_update():
 
     try:
         _remove_file(old_exe)
-        os.rename(exe, old_exe)      # 运行中的 exe 可重命名
+        try:
+            os.rename(exe, old_exe)      # 运行中的 exe 可重命名
+        except OSError as exc:
+            raise UpdateError(f'第 1 步重命名失败（{exe} -> {old_exe}）：{exc}') from exc
         try:
             os.rename(new_exe, exe)
-        except OSError:
-            os.rename(old_exe, exe)  # 回滚，保证 exe 始终存在
-            raise
-    except OSError as e:
-        _set_update_state(status='error', error=str(e))
-        return jsonify({'error': f'替换安装包失败（目录可能不可写或文件被占用）：{e}'}), 500
+        except OSError as exc:
+            try:
+                os.rename(old_exe, exe)  # 回滚，保证 exe 始终存在
+            except OSError as rollback_exc:
+                update_logger.error('更新回滚失败：请手动把 %s 改名为 %s', old_exe, exe)
+                raise UpdateError(
+                    f'第 2 步重命名失败（{new_exe} -> {exe}），回滚也失败（{rollback_exc}），'
+                    f'请手动把 {old_exe} 改名为 {exe}。原始错误：{exc}') from exc
+            raise UpdateError(
+                f'第 2 步重命名失败（{new_exe} -> {exe}），已回滚到旧版本：{exc}') from exc
+    except UpdateError as exc:
+        update_logger.error('替换安装包失败：%s', exc)
+        _set_update_state(status='error', error=str(exc))
+        return jsonify({'error': f'替换安装包失败：{exc}'}), 500
 
     _schedule_restart(exe)
     return jsonify({'ok': True, 'version': target_version})

@@ -5,6 +5,7 @@ import hashlib
 import io
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -32,6 +33,19 @@ ATOM_XML = """<?xml version="1.0" encoding="UTF-8"?>
     <content type="html">&lt;p&gt;修复说明&lt;/p&gt;</content>
   </entry>
 </feed>"""
+
+# GitHub 自 2025 起把 Release 资产 302 到该主机（v1.1.3 客户端即卡在这里）
+RELEASE_ASSETS_HOST = 'release-assets.githubusercontent.com'
+SUMS_REDIRECT_URL = (
+    'https://release-assets.githubusercontent.com/github-production-release-asset/'
+    '1341721125/0b5c9ad6-47c0-4b99-978f-93eb52112d5e?sp=r&sv=2018-11-09&sr=b'
+    '&spr=https&se=2026-12-16T02%3A15%3A33Z&rscd=attachment%3B+filename%3DSHA256SUMS'
+    '&sig=asqQV7mTKSgsfn3lPoQvh4uz4qHAobT%2B%2Fn7HlHYUi%2F')
+EXE_REDIRECT_URL = (
+    'https://release-assets.githubusercontent.com/github-production-release-asset/'
+    '1341721125/66ff868a-157d-47f0-92c4-7e62acf08859?sp=r&sv=2018-11-09&sr=b'
+    '&spr=https&rscd=attachment%3B+filename%3DDashVector-Manager.exe'
+    '&sig=WJu%2FCRuQfanX2WaCUPL%2B8IJ2qEaEwVYqu7Nl%2F8kYgN8%3D')
 
 
 class FakeResponse:
@@ -175,6 +189,66 @@ def test_validate_update_url_accepts_whitelisted_hosts(url):
     assert app_module._validate_update_url(url) == url
 
 
+@pytest.mark.parametrize('url', [SUMS_REDIRECT_URL, EXE_REDIRECT_URL])
+def test_validate_update_url_accepts_release_assets_host(url):
+    """回归：GitHub 现状会把 Release 资产 302 到 release-assets.githubusercontent.com"""
+    assert urllib.parse.urlsplit(url).hostname == RELEASE_ASSETS_HOST
+    assert app_module._validate_update_url(url) == url
+
+
+@pytest.mark.parametrize('url', [
+    # 同一主机但降级成 http，仍必须拒绝（白名单只补主机，不放宽 scheme）
+    SUMS_REDIRECT_URL.replace('https://', 'http://'),
+    # 只是把受信主机名拼在钓鱼域名里，不能被前缀匹配骗过
+    'https://release-assets.githubusercontent.com.evil.example.com/x.exe',
+    'https://sub.release-assets.githubusercontent.com/x.exe',
+    'https://evil.example.com/DashVector-Manager.exe',
+])
+def test_validate_update_url_rejects_untrusted_host_variants(url):
+    with pytest.raises(app_module.UpdateError):
+        app_module._validate_update_url(url)
+
+
+def test_validate_update_url_message_contains_host_and_allowlist():
+    """报错必须能定位：说明实际主机与允许的主机"""
+    url = 'https://unknown.example.com/DashVector-Manager.exe'
+    with pytest.raises(app_module.UpdateError) as err:
+        app_module._validate_update_url(url)
+    message = str(err.value)
+    assert 'unknown.example.com' in message
+    assert RELEASE_ASSETS_HOST in message
+
+
+def test_redirect_handler_accepts_release_assets_hop():
+    """真实 302 由 handler 逐跳校验：跳到 release-assets 必须放行"""
+    handler = app_module._SafeRedirectHandler()
+    req = urllib.request.Request(SUMS_URL)
+    new_req = handler.redirect_request(req, None, 302, 'Found', {}, SUMS_REDIRECT_URL)
+    assert new_req.full_url == SUMS_REDIRECT_URL
+
+
+def test_redirect_handler_rejects_unknown_host():
+    handler = app_module._SafeRedirectHandler()
+    req = urllib.request.Request(SUMS_URL)
+    with pytest.raises(app_module.UpdateError) as err:
+        handler.redirect_request(req, None, 302, 'Found', {},
+                                 'https://evil.example.com/SHA256SUMS')
+    assert 'evil.example.com' in str(err.value)
+
+
+def test_redirect_handler_rejects_downgrade_in_middle_of_chain():
+    """多跳链：首跳合法不算数，中途任何一跳降级都必须拒绝"""
+    handler = app_module._SafeRedirectHandler()
+    hop1 = handler.redirect_request(
+        urllib.request.Request(SUMS_URL), None, 302, 'Found', {}, SUMS_REDIRECT_URL)
+    assert hop1.full_url == SUMS_REDIRECT_URL
+
+    downgraded = SUMS_REDIRECT_URL.replace('https://', 'http://')
+    with pytest.raises(app_module.UpdateError) as err:
+        handler.redirect_request(hop1, None, 302, 'Found', {}, downgraded)
+    assert 'https' in str(err.value)
+
+
 def test_redirect_handler_rejects_http_downgrade():
     handler = app_module._SafeRedirectHandler()
     req = urllib.request.Request(EXE_URL)
@@ -287,6 +361,99 @@ def test_download_rejects_non_pe_payload(monkeypatch, tmp_path):
     assert not (tmp_path / (EXE_NAME + '.new')).exists()
 
 
+def test_download_survives_release_assets_redirect(monkeypatch, tmp_path):
+    """
+    回归（用户截图场景）：v1.1.3 取 SHA256SUMS 时被 302 到
+    release-assets.githubusercontent.com，旧白名单直接拒掉整个更新。
+    这里让假 opener 像真实重定向一样，对每一跳调用生产代码的校验函数。
+    """
+    payload = b'MZ' + b'new-binary'
+    sums, digest = make_sums(payload)
+    release = make_release([
+        {'name': EXE_NAME, 'browser_download_url': EXE_URL,
+         'size': len(payload), 'digest': 'sha256:' + digest},
+        {'name': SUMS_NAME, 'browser_download_url': SUMS_URL},
+    ])
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: release)
+    monkeypatch.setattr(app_module, 'get_base_dir', lambda: str(tmp_path))
+
+    def _open(url, timeout, headers=None):
+        hops = {SUMS_URL: SUMS_REDIRECT_URL, EXE_URL: EXE_REDIRECT_URL}
+        target = hops[url]
+        app_module._validate_update_url(target)      # 与 _SafeRedirectHandler 同一处校验
+        if url == SUMS_URL:
+            return FakeResponse(sums)
+        return FakeResponse(payload, {'Content-Length': str(len(payload))})
+
+    monkeypatch.setattr(app_module, '_open_update_url', _open)
+
+    app_module._download_update_worker()
+
+    assert app_module.UpdateState.error is None
+    assert app_module.UpdateState.status == 'downloaded'
+    assert app_module.UpdateState.sha256 == digest
+    assert (tmp_path / (EXE_NAME + '.new')).read_bytes() == payload
+
+
+def test_download_reports_checksum_asset_name_mismatch(monkeypatch, tmp_path):
+    """SHA256SUMS 名不精确时，报错要写出期望名与实际资产名"""
+    release = make_release([
+        {'name': EXE_NAME, 'browser_download_url': EXE_URL, 'size': 10},
+        {'name': 'SHA256SUMS.txt', 'browser_download_url': SUMS_URL + '.txt'},
+    ])
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: release)
+    monkeypatch.setattr(app_module, 'get_base_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(app_module, '_open_update_url', fake_opener({}))
+
+    app_module._download_update_worker()
+
+    error = app_module.UpdateState.error or ''
+    assert app_module.UpdateState.status == 'error'
+    assert '获取 SHA256SUMS 校验清单失败' in error    # 失败步骤
+    assert 'SHA256SUMS.txt' in error                 # 实际资产名
+    assert EXE_NAME in error                         # 实际资产名
+    assert not (tmp_path / (EXE_NAME + '.new')).exists()
+
+
+def test_download_error_identifies_failing_step_and_url(monkeypatch, tmp_path):
+    """取清单这一步失败时，报错要带上步骤与请求地址"""
+    release = make_release([
+        {'name': EXE_NAME, 'browser_download_url': EXE_URL, 'size': 10},
+        {'name': SUMS_NAME, 'browser_download_url': SUMS_URL},
+    ])
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: release)
+    monkeypatch.setattr(app_module, 'get_base_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(app_module, '_open_update_url', fake_opener({
+        SUMS_URL: urllib.error.HTTPError(SUMS_URL, 404, 'not found', {}, None),
+    }))
+
+    app_module._download_update_worker()
+
+    error = app_module.UpdateState.error or ''
+    assert error.startswith('获取 SHA256SUMS 校验清单失败')
+    assert SUMS_URL in error
+
+
+def test_download_accepts_checksums_hosted_on_release_assets(monkeypatch, tmp_path):
+    """API 直接给出 release-assets 直链时（不再 302），也要能取到清单"""
+    payload = b'MZ' + b'new-binary'
+    sums, digest = make_sums(payload)
+    release = make_release([
+        {'name': EXE_NAME, 'browser_download_url': EXE_URL, 'size': len(payload)},
+        {'name': SUMS_NAME, 'browser_download_url': SUMS_REDIRECT_URL},
+    ])
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: release)
+    monkeypatch.setattr(app_module, 'get_base_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(app_module, '_open_update_url', fake_opener({
+        SUMS_REDIRECT_URL: FakeResponse(sums),
+        EXE_URL: FakeResponse(payload, {'Content-Length': str(len(payload))}),
+    }))
+
+    app_module._download_update_worker()
+
+    assert app_module.UpdateState.error is None
+    assert app_module.UpdateState.sha256 == digest
+
 # ============================================================
 #  apply：状态机、复验、失败回滚
 # ============================================================
@@ -319,6 +486,8 @@ def test_apply_requires_downloaded_state(client, fake_exe):
     resp = client.post('/api/apply_update', headers=CLIENT_HEADERS)
     assert resp.status_code == 400
     assert '没有已下载完成' in resp.get_json()['error']
+
+
 
 
 def test_apply_rejects_tampered_package(client, fake_exe):
