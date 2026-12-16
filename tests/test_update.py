@@ -70,6 +70,8 @@ def reset_update_module(monkeypatch):
     """每个用例都从干净的状态与缓存开始，避免相互污染"""
     app_module.UpdateState.status = 'idle'
     app_module.UpdateState.progress = 0
+    app_module.UpdateState.downloaded_bytes = 0
+    app_module.UpdateState.total_bytes = 0
     app_module.UpdateState.error = None
     app_module.UpdateState.version = None
     app_module.UpdateState.sha256 = None
@@ -685,3 +687,151 @@ def test_check_update_rejects_invalid_tag(client, monkeypatch):
 
 def test_version_route_returns_app_version(client):
     assert client.get('/api/version').get_json()['version'] == app_module.APP_VERSION
+
+
+# ============================================================
+#  浮窗所需字段：auto_update_reason / asset_size / 下载字节数
+# ============================================================
+
+def test_check_update_reports_reason_and_asset_size(client, monkeypatch):
+    monkeypatch.setattr(app_module, 'APP_VERSION', '1.1.0')
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: make_release([
+        {'name': EXE_NAME, 'browser_download_url': EXE_URL, 'size': 123456},
+        {'name': SUMS_NAME, 'browser_download_url': SUMS_URL},
+    ], tag='v1.2.0'))
+    monkeypatch.setattr(app_module, 'can_auto_update', lambda: True)
+
+    data = client.get('/api/check_update').get_json()
+
+    assert data['auto_update_reason'] is None
+    assert data['asset_size'] == 123456
+
+
+def test_check_update_reason_present_when_auto_update_unavailable(client, monkeypatch):
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: make_release(tag='v1.2.0'))
+    monkeypatch.setattr(app_module, 'can_auto_update', lambda: False)
+    monkeypatch.setattr(app_module, 'auto_update_block_reason', lambda: 'macos_manual')
+
+    data = client.get('/api/check_update').get_json()
+
+    assert data['can_auto_update'] is False
+    assert data['auto_update_reason'] == 'macos_manual'
+
+
+def test_check_update_asset_size_is_zero_without_assets(client, monkeypatch):
+    """atom 回退不带资产列表时，asset_size 必须稳定返回 0 而不是缺字段"""
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: make_release(tag='v1.2.0'))
+
+    data = client.get('/api/check_update').get_json()
+
+    assert data['asset_size'] == 0
+
+
+@pytest.mark.parametrize('system,reason', [
+    ('darwin', 'macos_manual'),
+    ('linux', 'unsupported_platform'),
+])
+def test_auto_update_block_reason_by_platform(monkeypatch, system, reason):
+    monkeypatch.setattr(app_module.sys, 'platform', system)
+    assert app_module.auto_update_block_reason() == reason
+
+
+def test_auto_update_block_reason_source_run(monkeypatch, tmp_path):
+    monkeypatch.setattr(app_module.sys, 'platform', 'win32')
+    monkeypatch.setattr(app_module.sys, 'frozen', False, raising=False)
+    assert app_module.auto_update_block_reason() == 'source_run'
+
+
+def test_auto_update_block_reason_writable_dir(monkeypatch, tmp_path):
+    monkeypatch.setattr(app_module.sys, 'platform', 'win32')
+    monkeypatch.setattr(app_module.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(app_module, 'get_base_dir', lambda: str(tmp_path))
+    assert app_module.auto_update_block_reason() is None
+
+
+def test_auto_update_block_reason_readonly_dir(monkeypatch):
+    def _fail(*args, **kwargs):
+        raise OSError('read-only file system')
+
+    monkeypatch.setattr(app_module.sys, 'platform', 'win32')
+    monkeypatch.setattr(app_module.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(app_module.tempfile, 'mkstemp', _fail)
+    assert app_module.auto_update_block_reason() == 'readonly_dir'
+
+
+def test_download_progress_exposes_byte_counts(client):
+    app_module._set_update_state(
+        status='downloading', progress=42.5,
+        downloaded_bytes=870400, total_bytes=2048000, error=None)
+
+    data = client.get('/api/download_progress').get_json()
+
+    assert data['downloaded_bytes'] == 870400
+    assert data['total_bytes'] == 2048000
+
+
+def test_download_progress_unknown_total_reports_bytes(monkeypatch, tmp_path):
+    """progress=-1（无 Content-Length）时仍要上报已下载字节数"""
+    payload = b'MZ' + b'x' * 4096
+    sums, _ = make_sums(payload)
+    release = make_release([
+        {'name': EXE_NAME, 'browser_download_url': EXE_URL, 'size': 0},
+        {'name': SUMS_NAME, 'browser_download_url': SUMS_URL},
+    ])
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: release)
+    monkeypatch.setattr(app_module, 'get_base_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(app_module, '_open_update_url', fake_opener({
+        SUMS_URL: FakeResponse(sums),
+        EXE_URL: FakeResponse(payload),      # 没有 Content-Length
+    }))
+
+    snapshots = []
+    real_setter = app_module._set_update_state
+
+    def spy(**fields):
+        real_setter(**fields)
+        if 'progress' in fields:
+            snapshots.append((fields.get('progress'),
+                              fields.get('downloaded_bytes'),
+                              fields.get('total_bytes')))
+
+    monkeypatch.setattr(app_module, '_set_update_state', spy)
+
+    app_module._download_update_worker()
+
+    assert app_module.UpdateState.status == 'downloaded'
+    assert app_module.UpdateState.downloaded_bytes == len(payload)
+    assert (-1, len(payload), 0) in snapshots
+    assert (100, len(payload), len(payload)) in snapshots   # 收尾时同样带字节数
+
+
+def test_download_reports_byte_counts_with_known_total(monkeypatch, tmp_path):
+    payload = b'MZ' + b'x' * 2048
+    sums, _ = make_sums(payload)
+    release = make_release([
+        {'name': EXE_NAME, 'browser_download_url': EXE_URL, 'size': len(payload)},
+        {'name': SUMS_NAME, 'browser_download_url': SUMS_URL},
+    ])
+    monkeypatch.setattr(app_module, 'fetch_latest_release', lambda: release)
+    monkeypatch.setattr(app_module, 'get_base_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(app_module, '_open_update_url', fake_opener({
+        SUMS_URL: FakeResponse(sums),
+        EXE_URL: FakeResponse(payload, {'Content-Length': str(len(payload))}),
+    }))
+
+    snapshots = []
+    real_setter = app_module._set_update_state
+
+    def spy(**fields):
+        real_setter(**fields)
+        if 'progress' in fields:
+            snapshots.append((fields.get('progress'),
+                              fields.get('downloaded_bytes'),
+                              fields.get('total_bytes')))
+
+    monkeypatch.setattr(app_module, '_set_update_state', spy)
+
+    app_module._download_update_worker()
+
+    assert (100.0, len(payload), len(payload)) in snapshots
+    assert app_module.UpdateState.total_bytes == len(payload)
