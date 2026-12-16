@@ -4525,21 +4525,6 @@ function renderManage() {
                 </div>
             </div>
 
-            <!-- 删除集合 -->
-            <div class="card">
-                <div class="card-header"><span class="card-title">删除集合</span></div>
-                <div class="card-body">
-                    <div class="form-group">
-                        <label class="form-label">选择集合</label>
-                        <select class="form-select" id="del-col-name">
-                            ${state.collections.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}
-                        </select>
-                    </div>
-                    <button class="btn btn-danger" onclick="deleteCollection()" style="width:100%">删除选中集合</button>
-                    <div class="form-hint" style="margin-top:12px;color:var(--error)">⚠ 删除操作不可恢复</div>
-                </div>
-            </div>
-
             <!-- 插入文档 -->
             <div class="card">
                 <div class="card-header"><span class="card-title">插入文档</span></div>
@@ -4570,7 +4555,7 @@ function renderManage() {
             </div>
 
             <!-- 集合列表 -->
-            <div class="card">
+            <div class="card" style="grid-column: 1 / -1">
                 <div class="card-header"><span class="card-title">全部集合 (${state.collections.length})</span></div>
                 <div class="card-body">
                     <div class="table-wrap">
@@ -4643,11 +4628,6 @@ async function createCollection() {
         renderManage();
     } catch (e) { showToast('创建失败: ' + e.message, 'error'); }
     finally { hideLoading(); }
-}
-
-async function deleteCollection() {
-    const name = document.getElementById('del-col-name').value;
-    await deleteCollectionByName(name);
 }
 
 async function deleteCollectionByName(name) {
