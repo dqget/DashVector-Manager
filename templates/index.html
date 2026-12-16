@@ -66,22 +66,13 @@
             display: flex;
             align-items: center;
             justify-content: space-between;
-            padding: 0 24px;
+            padding: 0 24px 0 16px;
             height: 56px;
             background: var(--card-bg);
             border-bottom: 1px solid var(--border);
             flex-shrink: 0;
             z-index: 10;
         }
-        .header-left { display: flex; align-items: center; gap: 12px; }
-        .header-logo {
-            width: 32px; height: 32px;
-            border-radius: 8px;
-            background: linear-gradient(135deg, var(--primary), #ff9500);
-            display: flex; align-items: center; justify-content: center;
-            color: #fff; font-size: 18px; font-weight: 700;
-        }
-        .header-title { font-size: 16px; font-weight: 600; }
         .header-right { display: flex; align-items: center; gap: 16px; }
         .connection-badge {
             display: flex; align-items: center; gap: 6px;
@@ -280,18 +271,20 @@
             flex: 1; display: flex; flex-direction: column;
             overflow: hidden; background: var(--bg);
         }
+        /* 标签页位于 header 左侧，左边缘与侧栏「添加连接」按钮对齐（16px） */
         .tabs {
-            display: flex; gap: 0; padding: 0 24px;
-            background: var(--card-bg);
-            border-bottom: 1px solid var(--border);
+            display: flex; gap: 0; padding: 0;
+            align-self: stretch;
             flex-shrink: 0;
         }
         .tab {
-            padding: 14px 20px; font-size: 14px; font-weight: 500;
+            display: inline-flex; align-items: center;
+            padding: 0 20px; font-size: 14px; font-weight: 500;
             color: var(--text-secondary); cursor: pointer;
             border-bottom: 2px solid transparent;
             transition: all 0.2s; background: none; border-top: none;
             border-left: none; border-right: none;
+            white-space: nowrap;
         }
         .tab:hover { color: var(--primary); }
         .tab.active {
@@ -299,6 +292,10 @@
             border-bottom-color: var(--primary);
         }
         .tab:disabled { opacity: 0.4; cursor: not-allowed; }
+        @media (max-width: 1024px) {
+            .header { padding: 0 16px; }
+            .tab { padding: 0 14px; font-size: 13px; }
+        }
 
         .tab-content {
             flex: 1; overflow-y: auto; padding: 24px;
@@ -981,10 +978,13 @@
 <div id="app">
     <!-- ==================== 顶部导航 ==================== -->
     <header class="header">
-        <div class="header-left">
-            <div class="header-logo">D</div>
-            <span class="header-title">DashVector-Manager</span>
-        </div>
+        <nav class="tabs" id="tabs">
+            <button class="tab active" data-tab="overview">概览</button>
+            <button class="tab" data-tab="documents" disabled>文档浏览</button>
+            <button class="tab" data-tab="search" disabled>向量搜索</button>
+            <button class="tab" data-tab="visualize" disabled>向量可视化</button>
+            <button class="tab" data-tab="manage" disabled>管理</button>
+        </nav>
         <div class="header-right">
             <div id="version-badge" class="version-badge" title="打开设置查看版本与更新">
                 <span id="version-text">v{{ app_version }}</span><span class="version-status-dot" id="version-status-dot" hidden></span>
@@ -1029,13 +1029,6 @@
 
         <!-- 内容区 -->
         <main class="content">
-            <nav class="tabs" id="tabs">
-                <button class="tab active" data-tab="overview">概览</button>
-                <button class="tab" data-tab="documents" disabled>文档浏览</button>
-                <button class="tab" data-tab="search" disabled>向量搜索</button>
-                <button class="tab" data-tab="visualize" disabled>向量可视化</button>
-                <button class="tab" data-tab="manage" disabled>管理</button>
-            </nav>
             <div class="tab-content" id="tab-content">
                 <!-- 内容动态渲染 -->
             </div>
