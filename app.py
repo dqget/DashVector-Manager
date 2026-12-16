@@ -1517,16 +1517,31 @@ def list_saved_connections():
 
 
 @app.route('/api/connections', methods=['POST'])
+@require_local_request
 def add_saved_connection():
-    """添加/编辑连接配置（同名覆盖；编辑时携带 original_name）"""
+    """添加/编辑连接配置（编辑时携带 original_name）。
+
+    新增时若同名连接已存在，返回 409 + existing:true，调用方确认覆盖后
+    需带 allow_overwrite:true 重试；不再静默覆盖。
+    """
     data = request.get_json(force=True)
     name = (data.get('name') or '').strip()
     api_key = (data.get('api_key') or '').strip()
     endpoint = (data.get('endpoint') or '').strip()
     original_name = (data.get('original_name') or '').strip()
+    allow_overwrite = data.get('allow_overwrite') is True
 
     if not name or not endpoint:
         return jsonify({'error': '连接名称和 Endpoint 不能为空'}), 400
+
+    # 重名：新增同名、或编辑时改名撞上别的连接，都需要显式确认覆盖
+    if (ConnectionStore.get(name) is not None and name != original_name
+            and not allow_overwrite):
+        return jsonify({
+            'error': f'连接 {name} 已存在，确认后可覆盖',
+            'existing': True,
+            'name': name,
+        }), 409
 
     # 编辑模式下 API Key 可留空，沿用原连接已保存的 Key
     if not api_key and original_name:
@@ -1549,6 +1564,7 @@ def add_saved_connection():
 
 
 @app.route('/api/connections/<name>', methods=['DELETE'])
+@require_local_request
 def delete_saved_connection(name):
     """删除已保存的连接；若为当前活跃连接则同时断开"""
     if ConnectionStore.get(name) is None:
@@ -1561,6 +1577,7 @@ def delete_saved_connection(name):
 
 
 @app.route('/api/connections/test', methods=['POST'])
+@require_local_request
 def test_saved_connection():
     """测试连接是否可用（不影响当前活跃连接）"""
     if not DASHVECTOR_AVAILABLE:
@@ -1623,6 +1640,7 @@ def list_saved_embeddings():
 
 
 @app.route('/api/embeddings', methods=['POST'])
+@require_local_request
 def add_saved_embedding():
     """添加/编辑 Embedding 模型（编辑时携带 original_name）"""
     data = request.get_json(force=True)
@@ -1681,6 +1699,7 @@ def add_saved_embedding():
 
 
 @app.route('/api/embeddings/<name>', methods=['DELETE'])
+@require_local_request
 def delete_saved_embedding(name):
     """删除已保存的 Embedding 模型"""
     if EmbeddingStore.get(name) is None:
@@ -1691,6 +1710,7 @@ def delete_saved_embedding(name):
 
 
 @app.route('/api/embeddings/test', methods=['POST'])
+@require_local_request
 def test_saved_embedding():
     """测试 Embedding 模型配置是否可用（不影响已保存的模型）"""
     data = request.get_json(force=True)
@@ -1726,6 +1746,7 @@ def test_saved_embedding():
 
 
 @app.route('/api/embeddings/<name>/embed', methods=['POST'])
+@require_local_request
 def embed_text(name):
     """用指定 Embedding 模型将文本转为向量（用于文本搜索）。
     传入 collection 时自动检测目标集合的向量维度，并动态调整模型输出维度使其匹配；
@@ -1787,6 +1808,7 @@ def health():
 # ============================================================
 
 @app.route('/api/filter/build', methods=['POST'])
+@require_local_request
 def build_filter():
     """
     把前端「字段 / 操作符 / 值」结构化条件转换为 DashVector filter 表达式。
@@ -1807,6 +1829,7 @@ def build_filter():
 
 
 @app.route('/api/connect', methods=['POST'])
+@require_local_request
 def connect():
     """
     连接到 DashVector 服务。
@@ -1862,6 +1885,7 @@ def connect():
 
 
 @app.route('/api/disconnect', methods=['POST'])
+@require_local_request
 def disconnect():
     """断开连接"""
     reset_connection()
@@ -1929,6 +1953,7 @@ COLLECTION_DTYPE_MAP = {'Float': float, 'Integer': int, 'Float32': float}
 
 
 @app.route('/api/collections', methods=['POST'])
+@require_local_request
 def create_collection():
     """创建新集合"""
     client, err = require_client()
@@ -1972,6 +1997,7 @@ def create_collection():
 
 
 @app.route('/api/collections/<name>', methods=['DELETE'])
+@require_local_request
 def delete_collection(name):
     """删除集合"""
     client, err = require_client()
@@ -3065,6 +3091,7 @@ def fetch_docs(name):
 
 
 @app.route('/api/collections/<name>/docs', methods=['POST'])
+@require_local_request
 def insert_docs(name):
     """插入文档"""
     client, err = require_client()
@@ -4379,6 +4406,52 @@ def load_backup_docs(path):
     return docs, failures
 
 
+# 恢复备份的 ID 冲突策略：fail = 冲突即中止（默认），skip = 只写不存在的，upsert = 覆盖
+RESTORE_CONFLICT_POLICIES = ('fail', 'skip', 'upsert')
+
+
+def plan_restore(docs, existing_ids, dimension, on_conflict='fail'):
+    """
+    纯函数：算出恢复计划，不写集合、不访问网络。
+
+    docs: 备份文档列表（id / vector / fields）
+    existing_ids: 目标集合中已存在的文档 ID
+    dimension: 目标集合向量维度；None 表示无法确定，此时跳过维度校验
+    on_conflict: 'fail' | 'skip' | 'upsert'
+
+    返回 {'insert', 'skip', 'conflict', 'dimension_mismatch'}：
+      insert:             本次会写入的文档数（upsert 含覆盖项）
+      skip:               因已存在而跳过的文档数（仅 skip 策略会 > 0）
+      conflict:           与既有文档 ID 冲突的文档数（与策略无关）
+      dimension_mismatch: 向量长度与集合维度不一致、无法写入的文档数
+    """
+    policy = on_conflict if on_conflict in RESTORE_CONFLICT_POLICIES else 'fail'
+    existing = {str(item) for item in (existing_ids or [])}
+    target_dim = normalize_dimension(dimension)
+    plan = {'insert': 0, 'skip': 0, 'conflict': 0, 'dimension_mismatch': 0}
+
+    for doc in docs or []:
+        if not isinstance(doc, dict):
+            continue
+        vector = doc.get('vector')
+        if target_dim is not None and (
+            not isinstance(vector, list) or len(vector) != target_dim
+        ):
+            plan['dimension_mismatch'] += 1
+            continue
+        if str(doc.get('id')) in existing:
+            plan['conflict'] += 1
+            if policy == 'skip':
+                plan['skip'] += 1
+                continue
+            if policy != 'upsert':
+                # fail 策略下冲突项不会写入，insert 只统计真正可写的文档
+                continue
+        plan['insert'] += 1
+
+    return plan
+
+
 @app.route('/api/backups')
 def list_backups_route():
     """列出本机删除备份（可按 collection 过滤）。"""
@@ -4393,7 +4466,16 @@ def list_backups_route():
 @app.route('/api/backups/<filename>/restore', methods=['POST'])
 @require_local_request
 def restore_backup(filename):
-    """把备份文件按原样重新插入（复用导入的分批写入逻辑）。"""
+    """
+    把备份文件按原样重新插入（复用导入的分批写入逻辑）。
+
+    dry_run=true 时只返回恢复计划（不写集合，也不因冲突/维度不符报错）；
+    on_conflict 决定实际写入时的 ID 冲突策略：
+      fail（默认）: 写入前发现冲突即中止，不会出现"部分写入后才发现冲突"
+      skip:         只写集合里不存在的 ID
+      upsert:       覆盖已存在的 ID
+    向量维度不一致一律在写入前拒绝。
+    """
     client, err = require_client()
     if err:
         return err
@@ -4405,6 +4487,16 @@ def restore_backup(filename):
 
     data = request.get_json(force=True, silent=True) or {}
     meta = _read_backup_meta(path)
+
+    on_conflict = data.get('on_conflict') or 'fail'
+    if on_conflict not in RESTORE_CONFLICT_POLICIES:
+        return jsonify({
+            'error': (
+                f'不支持的冲突策略：{on_conflict}；'
+                f'可选 {" / ".join(RESTORE_CONFLICT_POLICIES)}'
+            ),
+        }), 400
+    dry_run = data.get('dry_run') is True
 
     # 安全项：备份只能恢复到它自己所属的集合，避免把 A 集合的文档写进 B 集合
     meta_collection = meta.get('collection')
@@ -4431,6 +4523,9 @@ def restore_backup(filename):
     except Exception as exc:
         return jsonify({'error': f'读取集合信息失败：{exc}'}), 400
 
+    # 维度无法确定时（旧集合信息缺字段）跳过维度校验，不假装通过
+    dimension = extract_dimension(info, default=None)
+
     try:
         docs, parse_failures = load_backup_docs(path)
     except OSError as exc:
@@ -4441,7 +4536,88 @@ def restore_backup(filename):
 
     try:
         collection = client.get(collection_name)
-        result = write_docs_in_batches(collection, docs, mode='insert')
+        # 备份可能很大：按导入批次大小分批回读已存在的 ID，避免单次 fetch 超限
+        found = []
+        ids = [doc['id'] for doc in docs]
+        for chunk in _chunked(ids, IMPORT_BATCH_SIZE):
+            chunk_found, _ = fetch_docs_by_ids(collection, chunk, include_vector=False)
+            found.extend(chunk_found)
+    except Exception as exc:
+        traceback.print_exc()
+        return jsonify({'error': f'读取集合现有文档失败：{exc}'}), 500
+
+    existing_ids = {
+        str(item.get('id')) for item in found if isinstance(item, dict)
+    }
+    plan = plan_restore(docs, existing_ids, dimension, on_conflict)
+    payload = {
+        'collection': collection_name,
+        'total': len(docs) + len(parse_failures),
+        'dimension': dimension,
+        'on_conflict': on_conflict,
+        'plan': plan,
+        'parse_failures': len(parse_failures),
+        'backup': meta or {'filename': filename},
+    }
+
+    # 预检：只回计数，不写集合；维度不符也在这里如实报出
+    if dry_run:
+        return jsonify({
+            **payload,
+            'dry_run': True,
+            'message': (
+                f'预检完成：将插入 {plan["insert"]} 条，'
+                f'已存在 {plan["conflict"]} 条，'
+                f'维度不符 {plan["dimension_mismatch"]} 条'
+            ),
+        })
+
+    # 维度不符：写入前就报出来，任何策略都不写
+    if plan['dimension_mismatch']:
+        return jsonify({
+            **payload,
+            'error': (
+                f'{plan["dimension_mismatch"]} 条备份向量维度与集合 {collection_name}'
+                f'（{dimension} 维）不一致，已中止，未写入任何文档'
+            ),
+        }), 400
+
+    # 默认策略：冲突即中止，保证不会写了一半才发现重复 ID
+    if on_conflict == 'fail' and plan['conflict']:
+        return jsonify({
+            **payload,
+            'error': (
+                f'{plan["conflict"]} 条文档 ID 已存在于集合 {collection_name}，'
+                '已中止，未写入任何文档；可改为跳过已存在或覆盖后重试'
+            ),
+        }), 409
+
+    if on_conflict == 'skip':
+        write_docs = [doc for doc in docs if doc['id'] not in existing_ids]
+        mode = 'insert'
+    elif on_conflict == 'upsert':
+        write_docs = list(docs)
+        mode = 'upsert'
+    else:
+        write_docs = list(docs)
+        mode = 'insert'
+
+    if not write_docs:
+        return jsonify({
+            **payload,
+            'dry_run': False,
+            'message': f'没有需要写入的文档：{plan["skip"]} 条已存在，已全部跳过',
+            'submitted': 0,
+            'failed': 0,
+            'skipped': plan['skip'],
+            'batches': 0,
+            'batch_size': IMPORT_BATCH_SIZE,
+            'errors': [],
+            'truncated': False,
+        })
+
+    try:
+        result = write_docs_in_batches(collection, write_docs, mode=mode)
     except Exception as exc:
         traceback.print_exc()
         return jsonify({'error': f'恢复写入失败：{exc}'}), 500
@@ -4451,19 +4627,19 @@ def restore_backup(filename):
     failed_rows = {item['row'] for item in failures}
 
     return jsonify({
+        **payload,
+        'dry_run': False,
         'message': (
             f'恢复完成：提交 {result["submitted"]} 条，'
             f'失败 {len(failed_rows)} 条'
         ),
-        'collection': collection_name,
-        'total': len(docs) + len(parse_failures),
         'submitted': result['submitted'],
         'failed': len(failed_rows),
+        'skipped': plan['skip'],
         'batches': result['batches'],
         'batch_size': IMPORT_BATCH_SIZE,
         'errors': capped,
         'truncated': truncated,
-        'backup': meta or {'filename': filename},
     })
 
 
@@ -4472,6 +4648,7 @@ def restore_backup(filename):
 # ============================================================
 
 @app.route('/api/collections/<name>/docs/by_ids', methods=['POST'])
+@require_local_request
 def fetch_docs_by_ids_route(name):
     """
     按 ID 精确取回单条/少量文档。
@@ -4514,6 +4691,7 @@ def fetch_docs_by_ids_route(name):
 
 
 @app.route('/api/collections/<name>/docs/export', methods=['POST'])
+@require_local_request
 def export_docs(name):
     """
     导出当前视图（文档页或搜索结果）为 zip：
@@ -4553,6 +4731,7 @@ def export_docs(name):
 # ============================================================
 
 @app.route('/api/collections/<name>/query', methods=['POST'])
+@require_local_request
 def query_collection(name):
     """向量搜索 — 按 vector 或 id 检索（精确 TopK，不使用随机采样）"""
     client, err = require_client()

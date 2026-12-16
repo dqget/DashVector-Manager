@@ -1021,6 +1021,22 @@
     </div>
 </div>
 
+<!-- ==================== 备份恢复预检弹窗 ==================== -->
+<div class="modal-overlay" id="restore-modal">
+    <div class="modal confirm-modal">
+        <div class="confirm-body">
+            <div class="confirm-icon" id="restore-icon">↺</div>
+            <div class="confirm-title" id="restore-title">恢复预检</div>
+            <div class="confirm-message" id="restore-plan"></div>
+        </div>
+        <div class="confirm-footer" style="flex-wrap:wrap;gap:8px;">
+            <button class="btn btn-secondary" id="restore-cancel-btn">取消</button>
+            <button class="btn btn-secondary" id="restore-skip-btn">跳过已存在</button>
+            <button class="btn btn-danger" id="restore-upsert-btn">覆盖已存在</button>
+        </div>
+    </div>
+</div>
+
 <!-- ==================== 自动更新进度弹窗 ==================== -->
 <div class="modal-overlay" id="update-modal">
     <div class="modal confirm-modal">
@@ -1088,6 +1104,7 @@ const state = {
     importTimer: null,        // 导入进度轮询定时器
     importTarget: null,       // 管理页导入区的目标集合（默认跟随当前集合）
     backups: [],              // 本机删除备份列表
+    pendingRestore: null,     // 预检后等待用户选择冲突策略的恢复任务
     charts: {}
 };
 
@@ -1117,7 +1134,13 @@ async function apiCall(method, url, body) {
     } catch (e) {
         throw new Error('服务返回非 JSON 响应: ' + text.substring(0, 100));
     }
-    if (!resp.ok) throw new Error(data.error || '请求失败');
+    if (!resp.ok) {
+        // 带上状态码与响应体：409 需区分"同名已存在"等可确认场景
+        const err = new Error(data.error || '请求失败');
+        err.status = resp.status;
+        err.data = data;
+        throw err;
+    }
     return data;
 }
 
@@ -1148,24 +1171,46 @@ function hideModal(id) { document.getElementById(id).classList.remove('show'); }
 // 通用二次确认弹窗（Promise 化，替代原生 confirm）
 // Esc / 点击遮罩 = null（仅关闭，不表达"取消操作"）；回车/空格跟随焦点按钮的原生行为
 // ——危险操作默认聚焦"取消"，避免回车误确认
-function showConfirm({ title = '确认操作', message = '', confirmText = '确认', cancelText = '取消', danger = true, icon = '⚠' } = {}) {
+// requireText：要求用户逐字输入指定文本（如集合名）才启用确认按钮
+function showConfirm({ title = '确认操作', message = '', confirmText = '确认', cancelText = '取消', danger = true, icon = '⚠', requireText = null } = {}) {
     return new Promise(resolve => {
         const modal = document.getElementById('confirm-modal');
         const okBtn = document.getElementById('confirm-ok-btn');
         const cancelBtn = document.getElementById('confirm-cancel-btn');
+        const messageEl = document.getElementById('confirm-message');
         document.getElementById('confirm-icon').textContent = icon;
         document.getElementById('confirm-title').textContent = title;
-        document.getElementById('confirm-message').innerHTML = message;
+        messageEl.innerHTML = message;
         okBtn.textContent = confirmText;
         okBtn.className = 'btn ' + (danger ? 'btn-danger' : 'btn-primary');
         cancelBtn.textContent = cancelText;
         showModal('confirm-modal');
+
+        // 强确认：输入框内容与 requireText 完全一致后才允许点击确认
+        let requireWrap = null;
+        let requireInput = null;
+        if (requireText) {
+            requireWrap = document.createElement('div');
+            requireWrap.className = 'form-group';
+            requireWrap.style.marginTop = '12px';
+            requireWrap.innerHTML = `
+                <label class="form-label">输入 <code>${escapeHtml(requireText)}</code> 以确认</label>
+                <input type="text" class="form-input" id="confirm-require-input" autocomplete="off" spellcheck="false">`;
+            messageEl.appendChild(requireWrap);
+            requireInput = requireWrap.querySelector('input');
+            okBtn.disabled = true;
+            requireInput.addEventListener('input', () => {
+                okBtn.disabled = requireInput.value.trim() !== requireText;
+            });
+        }
 
         const cleanup = result => {
             hideModal('confirm-modal');
             okBtn.onclick = null;
             cancelBtn.onclick = null;
             modal.onclick = null;
+            okBtn.disabled = false;
+            if (requireWrap) requireWrap.remove();
             document.removeEventListener('keydown', onKey);
             resolve(result);
         };
@@ -1176,7 +1221,8 @@ function showConfirm({ title = '确认操作', message = '', confirmText = '确�
         cancelBtn.onclick = () => cleanup(false);
         modal.onclick = e => { if (e.target === modal) cleanup(null); };
         document.addEventListener('keydown', onKey);
-        (danger ? cancelBtn : okBtn).focus();
+        if (requireInput) requireInput.focus();
+        else (danger ? cancelBtn : okBtn).focus();
     });
 }
 
@@ -1689,13 +1735,31 @@ async function saveConnection() {
     errEl.style.display = 'none';
     showLoading('保存中...');
 
+    const submit = allowOverwrite => apiCall('POST', '/api/connections', {
+        name,
+        api_key: apiKey,
+        endpoint,
+        original_name: editing || undefined,
+        allow_overwrite: allowOverwrite || undefined
+    });
+
     try {
-        await apiCall('POST', '/api/connections', {
-            name,
-            api_key: apiKey,
-            endpoint,
-            original_name: editing || undefined
-        });
+        try {
+            await submit(false);
+        } catch (e) {
+            // 409 + existing：同名连接已存在，必须由用户显式确认覆盖后才重试
+            if (!(e.status === 409 && e.data && e.data.existing)) throw e;
+            hideLoading();
+            const ok = await showConfirm({
+                title: '覆盖已有连接？',
+                message: `本机已保存名为 <b>${escapeHtml(name)}</b> 的连接。<br>` +
+                    '<span class="confirm-warn">覆盖后原 Endpoint / API Key 将被当前输入替换，不可恢复。</span>',
+                confirmText: '覆盖保存'
+            });
+            if (!ok) return;
+            showLoading('保存中...');
+            await submit(true);
+        }
         hideModal('connect-modal');
         showToast(editing ? `连接 ${name} 已更新` : `连接 ${name} 已保存`, 'success');
         // 编辑的是活跃连接：后端凭据未同步更新，先断开（重命名场景后端已断开，这里兜底）
@@ -3793,7 +3857,7 @@ async function deleteDocsWithBackup(ids) {
         : `选中的 <b>${ids.length}</b> 条文档`;
     const ok = await showConfirm({
         title: '删除文档',
-        message: `确定要删除${label}吗？<br><span class="confirm-warn">删除前会先把完整文档（id + vector + fields）备份到本机 backups/；删除后可在「管理 → 删除备份」区一键恢复。</span>`,
+        message: `确定要删除${label}吗？<br><span class="confirm-warn">删除前会先把完整文档（id + vector + fields）备份到本机 backups/；删除后可在「管理 → 删除备份」区恢复（可先预检，再选择跳过已存在或覆盖）。</span>`,
         confirmText: '备份并删除'
     });
     if (!ok) return;
@@ -4243,7 +4307,7 @@ function renderBackups(directory) {
                 </tbody>
             </table>
         </div>
-        <div class="form-hint" style="margin-top:8px">备份目录：<code>${escapeHtml(directory || '')}</code> · 恢复使用 insert 语义，重复 ID 会报错，原备份文件保留。</div>
+        <div class="form-hint" style="margin-top:8px">备份目录：<code>${escapeHtml(directory || '')}</code> · 恢复前先预检：可选择跳过已存在或覆盖，维度不符会在写入前报出，原备份文件保留。</div>
     `;
 }
 
@@ -4253,15 +4317,70 @@ function backupActionHtml(item) {
     if (!collection || !state.collections.includes(collection)) {
         return `
             <div class="backup-actions">
-                <button class="btn btn-secondary btn-sm" disabled title="原集合不存在，无法恢复">恢复为插入</button>
+                <button class="btn btn-secondary btn-sm" disabled title="原集合不存在，无法恢复">恢复（可先预检）</button>
                 <span class="form-hint" style="margin:0;color:var(--error)">原集合${collection ? ` <code>${escapeHtml(collection)}</code> ` : ' '}已不存在，无法恢复</span>
             </div>`;
     }
     return `
         <div class="backup-actions">
-            <button class="btn btn-secondary btn-sm" onclick="restoreBackup('${escapeAttr(item.filename)}')">恢复为插入</button>
+            <button class="btn btn-secondary btn-sm" onclick="restoreBackup('${escapeAttr(item.filename)}')">恢复（可先预检）</button>
         </div>`;
 }
+
+function closeRestorePlanModal() {
+    hideModal('restore-modal');
+    state.pendingRestore = null;
+}
+
+// 预检结果 → 让用户明确选择「跳过已存在」或「覆盖」后才真正写入
+function openRestorePlanModal(item, planData) {
+    const plan = planData.plan || {};
+    const insert = plan.insert || 0;
+    const conflict = plan.conflict || 0;
+    const mismatch = plan.dimension_mismatch || 0;
+    const collection = planData.collection || item.collection || '';
+    state.pendingRestore = { filename: item.filename, collection };
+
+    document.getElementById('restore-plan').innerHTML = `
+        <div>备份 <code>${escapeHtml(item.filename)}</code> → 集合 <b>${escapeHtml(collection)}</b></div>
+        <div style="margin-top:8px">
+            将插入 <b>${insert}</b> 条 / 已存在 <b>${conflict}</b> 条 / 维度不符 <b>${mismatch}</b> 条
+        </div>
+        ${mismatch ? `<div class="confirm-warn" style="margin-top:8px">有 ${mismatch} 条向量与集合维度（${escapeHtml(String(planData.dimension ?? '未知'))}）不一致，无法恢复，本次不会写入任何文档。</div>` : ''}
+        <div class="form-hint" style="margin-top:8px">「跳过已存在」只写集合里没有的 ID；「覆盖已存在」用备份内容覆盖同名 ID。</div>`;
+    document.getElementById('restore-skip-btn').disabled = mismatch > 0;
+    document.getElementById('restore-upsert-btn').disabled = mismatch > 0;
+    showModal('restore-modal');
+}
+
+async function confirmRestore(onConflict) {
+    const pending = state.pendingRestore;
+    if (!pending) return;
+    hideModal('restore-modal');
+    showLoading(onConflict === 'skip' ? '恢复中（跳过已存在）...' : '恢复中（覆盖已存在）...');
+    try {
+        const data = await apiCall(
+            'POST',
+            `/api/backups/${encodeURIComponent(pending.filename)}/restore`,
+            { collection: pending.collection, on_conflict: onConflict }
+        );
+        let message = data.message || `恢复完成：提交 ${data.submitted} 条`;
+        if (data.failed) message += `，失败 ${data.failed} 条`;
+        if (data.skipped) message += `，跳过 ${data.skipped} 条`;
+        showToast(message, data.failed ? 'info' : 'success');
+        if (pending.collection === state.selectedCollection) await loadDocuments(currentDocSampleSeed());
+        await loadBackups();
+    } catch (e) {
+        showToast('恢复失败: ' + e.message, 'error');
+    } finally {
+        hideLoading();
+        state.pendingRestore = null;
+    }
+}
+
+document.getElementById('restore-cancel-btn').onclick = closeRestorePlanModal;
+document.getElementById('restore-skip-btn').onclick = () => confirmRestore('skip');
+document.getElementById('restore-upsert-btn').onclick = () => confirmRestore('upsert');
 
 async function restoreBackup(filename) {
     const item = (state.backups || []).find(backup => backup.filename === filename);
@@ -4271,29 +4390,18 @@ async function restoreBackup(filename) {
         showToast('原集合已不存在，无法恢复该备份', 'error');
         return;
     }
-    const ok = await showConfirm({
-        title: '恢复备份',
-        message: `将备份 <b>${escapeHtml(filename)}</b>${item.count !== null && item.count !== undefined ? `（${item.count} 条）` : ''} 按原样插入集合 <b>${escapeHtml(collection)}</b>。<br><span class="confirm-warn">恢复为插入：如果文档 ID 已存在会写入失败，不会覆盖。</span>`,
-        confirmText: '恢复为插入',
-        danger: false,
-        icon: '↺'
-    });
-    if (!ok) return;
 
-    showLoading('恢复备份中...');
+    // 先 dry-run 拿到 插入/已存在/维度不符 计数，不写集合
+    showLoading('预检备份中...');
     try {
-        const data = await apiCall(
+        const planData = await apiCall(
             'POST',
             `/api/backups/${encodeURIComponent(filename)}/restore`,
-            { collection }
+            { collection, dry_run: true, on_conflict: 'skip' }
         );
-        let message = data.message || `恢复完成：提交 ${data.submitted} 条`;
-        if (data.failed) message += `，失败 ${data.failed} 条`;
-        showToast(message, data.failed ? 'info' : 'success');
-        if (collection === state.selectedCollection) await loadDocuments(currentDocSampleSeed());
-        await loadBackups();
+        openRestorePlanModal(item, planData);
     } catch (e) {
-        showToast('恢复失败: ' + e.message, 'error');
+        showToast('预检失败: ' + e.message, 'error');
     } finally {
         hideLoading();
     }
@@ -5049,10 +5157,24 @@ async function createCollection() {
 }
 
 async function deleteCollectionByName(name) {
+    // 影响面：先读文档数，读不到就明确显示"未知"，不猜数字
+    let docCount = '未知';
+    try {
+        const data = await apiCall('GET', `/api/collections/${encodeURIComponent(name)}/stats`);
+        const stats = data.stats || {};
+        const count = stats.doc_count ?? stats.total_doc_count;
+        if (typeof count === 'number') docCount = count;
+    } catch (e) {
+        docCount = '未知';
+    }
+
     const ok = await showConfirm({
         title: '删除集合',
-        message: `确定要删除集合 <b>${escapeHtml(name)}</b> 吗？<br><span class="confirm-warn">集合内的所有数据将被永久删除，此操作不可恢复！</span>`,
-        confirmText: '删除'
+        message: `即将删除集合 <b>${escapeHtml(name)}</b>。<br>` +
+            `影响面：该集合现有文档 <b>${escapeHtml(String(docCount))}</b> 条。<br>` +
+            '<span class="confirm-warn">集合及其全部文档将被永久删除，此操作不可恢复，也没有集合级备份。</span>',
+        confirmText: '永久删除',
+        requireText: name
     });
     if (!ok) return;
     showLoading('删除中...');

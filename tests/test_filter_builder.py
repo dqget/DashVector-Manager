@@ -18,6 +18,9 @@ from app import (  # noqa: E402
 )
 
 
+LOCAL_HEADERS = {'X-DVM-Client': '1'}
+
+
 # ============================================================
 #  表达式拼接
 # ============================================================
@@ -202,7 +205,7 @@ def test_build_filter_endpoint(client):
             {'field': 'name', 'operator': '=', 'value': 'lisi', 'value_type': 'string'},
         ],
         'logic': 'and'
-    })
+    }, headers=LOCAL_HEADERS)
     assert resp.status_code == 200
     data = resp.get_json()
     assert data['valid'] is True
@@ -212,7 +215,7 @@ def test_build_filter_endpoint(client):
 def test_build_filter_endpoint_returns_error(client):
     resp = client.post('/api/filter/build', json={
         'conditions': [{'field': '1bad', 'operator': '=', 'value': 'x'}]
-    })
+    }, headers=LOCAL_HEADERS)
     assert resp.status_code == 400
     data = resp.get_json()
     assert data['valid'] is False
@@ -220,7 +223,7 @@ def test_build_filter_endpoint_returns_error(client):
 
 
 def test_build_filter_endpoint_empty(client):
-    resp = client.post('/api/filter/build', json={'conditions': []})
+    resp = client.post('/api/filter/build', json={'conditions': []}, headers=LOCAL_HEADERS)
     assert resp.status_code == 200
     assert resp.get_json()['expression'] == ''
 
@@ -243,7 +246,7 @@ def test_query_endpoint_passes_filter(client, fake_client):
     resp = client.post('/api/collections/c1/query', json={
         'vector': [0.1, 0.2, 0.3, 0.4],
         'filter': 'age > 18 and male = true'
-    })
+    }, headers=LOCAL_HEADERS)
 
     assert resp.status_code == 200
     assert fake_client.collection.last_query_kwargs['filter'] == 'age > 18 and male = true'
@@ -253,7 +256,7 @@ def test_query_endpoint_rejects_invalid_filter(client, fake_client):
     resp = client.post('/api/collections/c1/query', json={
         'vector': [0.1, 0.2, 0.3, 0.4],
         'filter': 'age >'
-    })
+    }, headers=LOCAL_HEADERS)
 
     assert resp.status_code == 400
     assert fake_client.collection.last_query_kwargs is None
