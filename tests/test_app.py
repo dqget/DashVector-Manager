@@ -229,13 +229,18 @@ def test_cors_preflight_for_delete_is_allowed_locally(client):
 # ============================================================
 
 @pytest.mark.skipif(not app_module.NUMPY_AVAILABLE, reason='numpy 未安装')
-def test_visualize_requires_at_least_two_vectors(client, connect):
+def test_visualize_returns_empty_points_when_less_than_two_vectors(client, connect):
     connect([{'id': 'only', 'vector': [1.0, 0.0, 0.0, 0.0], 'fields': {}}], dimension=4)
 
     resp = client.get('/api/collections/c1/visualize')
 
-    assert resp.status_code == 400
-    assert '向量数量不足' in resp.get_json()['error']
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data['points'] == []
+    assert data['empty_reason'] == 'insufficient_vectors'
+    assert data['vector_count'] == 1
+    assert data['sampled'] is True
+    assert data['seed'] is not None
 
 
 @pytest.mark.skipif(not app_module.NUMPY_AVAILABLE, reason='numpy 未安装')
