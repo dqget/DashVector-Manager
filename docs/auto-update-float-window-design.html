@@ -1,0 +1,1198 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>自动更新 · 后台执行 + 小浮窗｜交互设计说明</title>
+<style>
+    /* ==================== 文档自身样式 ==================== */
+    :root {
+        --primary: #FF6A00;
+        --primary-hover: #e55f00;
+        --primary-light: #fff3e8;
+        --secondary: #1677ff;
+        --secondary-light: #e6f0ff;
+        --bg: #f5f7fa;
+        --card-bg: #ffffff;
+        --text: #1a1a2e;
+        --text-secondary: #6b7280;
+        --text-muted: #9ca3af;
+        --border: #e5e7eb;
+        --border-light: #f0f0f0;
+        --success: #16a34a;
+        --success-light: #dcfce7;
+        --warning: #d97706;
+        --warning-light: #fef3c7;
+        --error: #dc2626;
+        --error-light: #fee2e2;
+        --radius: 8px;
+        --radius-sm: 6px;
+        --shadow-sm: 0 1px 2px rgba(0,0,0,0.05);
+        --shadow: 0 2px 8px rgba(0,0,0,0.08);
+        --shadow-lg: 0 8px 24px rgba(0,0,0,0.12);
+        --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        --mono: 'SF Mono', 'Fira Code', 'Consolas', 'Courier New', monospace;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--font);
+        font-size: 14px;
+        line-height: 1.75;
+    }
+    .dg-wrap { max-width: 940px; margin: 0 auto; padding: 48px 28px 112px; }
+
+    .dg-eyebrow {
+        font-size: 12px; letter-spacing: .12em; text-transform: uppercase;
+        color: var(--primary); font-weight: 700; margin: 0 0 10px;
+    }
+    h1 { font-size: 30px; line-height: 1.3; margin: 0 0 12px; letter-spacing: -.01em; }
+    .dg-meta { color: var(--text-muted); font-size: 13px; margin: 0 0 8px; }
+    .dg-lede {
+        margin: 18px 0 0; padding: 16px 18px;
+        background: var(--card-bg); border: 1px solid var(--border);
+        border-left: 3px solid var(--primary); border-radius: var(--radius);
+        font-size: 13.5px; color: var(--text-secondary);
+    }
+
+    h2 {
+        font-size: 20px; margin: 56px 0 6px; padding-top: 8px;
+        display: flex; align-items: baseline; gap: 10px;
+    }
+    h2 .dg-num {
+        font-size: 12px; font-weight: 700; color: var(--primary);
+        background: var(--primary-light); border-radius: 999px;
+        padding: 2px 9px; flex: none;
+    }
+    h3 { font-size: 15px; margin: 28px 0 8px; }
+    h4 { font-size: 13.5px; margin: 20px 0 6px; color: var(--text-secondary); }
+    p { margin: 10px 0; }
+    ul, ol { margin: 10px 0; padding-left: 22px; }
+    li { margin: 6px 0; }
+    strong { font-weight: 600; }
+    code {
+        font-family: var(--mono); font-size: 12px;
+        background: var(--border-light); border-radius: 4px; padding: 1px 5px;
+        color: var(--text);
+    }
+    a { color: var(--secondary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* 提示块 */
+    .dg-note, .dg-warn, .dg-danger, .dg-ok {
+        padding: 12px 16px; border-radius: var(--radius);
+        font-size: 13px; margin: 14px 0; line-height: 1.7;
+    }
+    .dg-note { background: var(--secondary-light); color: #0b4ea2; }
+    .dg-warn { background: var(--warning-light); color: #7c4a03; }
+    .dg-danger { background: var(--error-light); color: #96201c; }
+    .dg-ok { background: var(--success-light); color: #14652f; }
+    .dg-note b, .dg-warn b, .dg-danger b, .dg-ok b { font-weight: 700; }
+
+    /* 表格 */
+    .dg-table {
+        width: 100%; border-collapse: collapse; margin: 14px 0 6px;
+        font-size: 12.5px; line-height: 1.65;
+        background: var(--card-bg); border: 1px solid var(--border);
+        border-radius: var(--radius); overflow: hidden;
+    }
+    .dg-table th, .dg-table td {
+        text-align: left; vertical-align: top;
+        padding: 9px 12px; border-bottom: 1px solid var(--border-light);
+    }
+    .dg-table th { background: var(--border-light); font-weight: 600; font-size: 12px; color: var(--text-secondary); }
+    .dg-table tr:last-child td { border-bottom: none; }
+    .dg-table td:first-child { white-space: nowrap; font-weight: 600; }
+    .dg-table code { font-size: 11.5px; }
+    .dg-table--wide td:first-child { white-space: normal; }
+
+    /* 尺寸/颜色标注 */
+    .dg-spec {
+        display: inline-block; font-family: var(--mono); font-size: 11px;
+        color: var(--text-muted); background: var(--card-bg);
+        border: 1px dashed var(--border); border-radius: 4px;
+        padding: 1px 6px; margin: 2px 4px 2px 0;
+    }
+
+    /* 代码块 */
+    pre {
+        background: #1d2027; color: #e6e9ef; border-radius: var(--radius);
+        padding: 16px 18px; overflow-x: auto; font-size: 12px; line-height: 1.7;
+        margin: 14px 0; font-family: var(--mono);
+    }
+    pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+
+    hr { border: none; border-top: 1px solid var(--border); margin: 40px 0; }
+
+    /* ==================== 浮窗组件（原型本体，使用宿主变量） ==================== */
+    .uf {
+        --uf-accent: var(--primary);
+        width: 320px;
+        max-width: calc(100vw - 32px);
+        padding: 12px 14px 11px;
+        background: var(--card-bg);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        box-shadow: var(--shadow-lg);
+        color: var(--text);
+        font-family: var(--font);
+        font-size: 13px;
+        line-height: 1.5;
+        text-align: left;
+        /* 正式接入时：position: fixed; right: 24px; bottom: 24px; z-index: 900; */
+    }
+    .uf[data-state="checking"]   { --uf-accent: var(--secondary); }
+    .uf[data-state="uptodate"]   { --uf-accent: var(--success); }
+    .uf[data-state="available"]  { --uf-accent: var(--primary); }
+    .uf[data-state="manual"]     { --uf-accent: var(--warning); }
+    .uf[data-state="downloading"]{ --uf-accent: var(--primary); }
+    .uf[data-state="verifying"]  { --uf-accent: var(--secondary); }
+    .uf[data-state="ready"]      { --uf-accent: var(--success); }
+    .uf[data-state="applying"]   { --uf-accent: var(--secondary); }
+    .uf[data-state="failed"]     { --uf-accent: var(--error); }
+
+    .uf-head {
+        display: grid;
+        grid-template-columns: 24px minmax(0, 1fr) 22px 22px;
+        gap: 10px;
+        align-items: start;
+    }
+    .uf-icon {
+        width: 24px; height: 24px; border-radius: var(--radius-sm);
+        display: grid; place-items: center;
+        font-size: 13px; font-weight: 700; line-height: 1;
+        background: var(--primary-light); color: var(--primary);
+        margin-top: 1px;
+    }
+    .uf[data-state="checking"] .uf-icon,
+    .uf[data-state="verifying"] .uf-icon,
+    .uf[data-state="applying"] .uf-icon { background: var(--secondary-light); color: var(--secondary); }
+    .uf[data-state="uptodate"] .uf-icon,
+    .uf[data-state="ready"] .uf-icon { background: var(--success-light); color: var(--success); }
+    .uf[data-state="manual"] .uf-icon { background: var(--warning-light); color: var(--warning); }
+    .uf[data-state="failed"] .uf-icon { background: var(--error-light); color: var(--error); }
+
+    .uf-spin { animation: ufSpin 0.9s linear infinite; display: inline-block; }
+    @keyframes ufSpin { to { transform: rotate(360deg); } }
+
+    .uf-text { min-width: 0; }
+    .uf-title {
+        margin: 0; font-size: 13px; font-weight: 600; line-height: 1.4;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .uf-sub {
+        margin: 2px 0 0; font-size: 12px; color: var(--text-muted);
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+        overflow: hidden; word-break: break-word;
+    }
+    .uf-ghost {
+        width: 22px; height: 22px; padding: 0; border: none; background: none;
+        border-radius: var(--radius-sm); color: var(--text-muted);
+        font-family: inherit; font-size: 14px; line-height: 1;
+        display: grid; place-items: center; cursor: pointer;
+    }
+    .uf-ghost:hover { background: var(--border-light); color: var(--text); }
+
+    .uf-track {
+        height: 4px; border-radius: 2px; background: var(--border-light);
+        overflow: hidden; margin-top: 10px;
+    }
+    .uf-bar {
+        height: 100%; border-radius: 2px; background: var(--uf-accent);
+        transition: width .3s ease;
+    }
+    .uf-bar--indeterminate {
+        width: 35% !important;
+        animation: ufSlide 1.4s ease-in-out infinite;
+    }
+    @keyframes ufSlide {
+        from { transform: translateX(-110%); }
+        to   { transform: translateX(390%); }
+    }
+
+    .uf-foot {
+        display: flex; align-items: center; justify-content: space-between;
+        gap: 8px; margin-top: 8px;
+    }
+    .uf-hint {
+        font-size: 11.5px; color: var(--text-muted);
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .uf-link {
+        border: none; background: none; padding: 0; flex: none;
+        font-family: inherit; font-size: 12px; color: var(--secondary); cursor: pointer;
+    }
+    .uf-link:hover { color: var(--primary); }
+
+    .uf-actions {
+        display: flex; align-items: center; gap: 8px;
+        margin-top: 10px; flex-wrap: wrap;
+    }
+    .uf-btn {
+        height: 26px; padding: 0 10px; border-radius: var(--radius-sm);
+        border: 1px solid var(--border); background: var(--card-bg);
+        color: var(--text-secondary); font-family: inherit; font-size: 12px;
+        cursor: pointer; white-space: nowrap;
+    }
+    .uf-btn:hover { border-color: var(--primary); color: var(--primary); }
+    .uf-btn--primary {
+        background: var(--primary); border-color: var(--primary);
+        color: #fff; font-weight: 500;
+    }
+    .uf-btn--primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: #fff; }
+    .uf-btn:disabled { opacity: .55; cursor: default; }
+    .uf-grow { flex: 1; }
+
+    /* 详情折叠区 */
+    .uf-details {
+        margin-top: 9px; padding-top: 9px;
+        border-top: 1px dashed var(--border);
+        font-size: 12px; color: var(--text-secondary); line-height: 1.65;
+    }
+    .uf-details .uf-full {
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+        overflow: hidden; word-break: break-all; margin: 0;
+    }
+    .uf-details.is-open .uf-full {
+        display: block; max-height: 160px; overflow-y: auto; padding-right: 4px;
+    }
+    .uf-details .uf-kv { font-family: var(--mono); font-size: 11.5px; color: var(--text-muted); }
+
+    /* 收起态：胶囊 / 浮球 */
+    .uf-pill {
+        display: inline-flex; align-items: center; gap: 8px;
+        height: 40px; padding: 0 14px 0 9px;
+        background: var(--card-bg); border: 1px solid var(--border);
+        border-radius: 20px; box-shadow: var(--shadow);
+        font-size: 12.5px; color: var(--text-secondary);
+    }
+    .uf-pill .uf-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--primary); flex: none; }
+    .uf-pill .uf-pct { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+    .uf-pill .uf-sep { color: var(--border); }
+    .uf-ball {
+        width: 40px; height: 40px; border-radius: 50%;
+        display: grid; place-items: center;
+        background: var(--card-bg); border: 1px solid var(--border);
+        box-shadow: var(--shadow); font-size: 15px; color: var(--primary);
+        position: relative;
+    }
+    .uf-ball .uf-ping {
+        position: absolute; top: 6px; right: 6px;
+        width: 8px; height: 8px; border-radius: 50%;
+        background: var(--primary); box-shadow: 0 0 0 2px var(--card-bg);
+    }
+    .uf-ball--danger { color: var(--error); }
+    .uf-ball--danger .uf-ping { background: var(--error); }
+
+    /* 徽标红点 */
+    .version-badge {
+        position: relative; display: inline-block;
+        padding: 4px 12px; border-radius: 20px; font-size: 13px; font-weight: 500;
+        background: var(--border-light); color: var(--text-muted);
+        cursor: pointer; user-select: none;
+    }
+    .version-badge:hover { background: var(--primary-light); color: var(--primary); }
+    .uf-badge-dot {
+        position: absolute; top: 2px; right: 2px;
+        width: 7px; height: 7px; border-radius: 50%;
+        background: var(--primary); box-shadow: 0 0 0 2px var(--card-bg);
+    }
+    .uf-badge-dot--danger { background: var(--error); }
+    .uf-badge-dot--pulse { animation: ufPulse 1.6s ease-in-out infinite; }
+    @keyframes ufPulse {
+        0%, 100% { transform: scale(1); opacity: 1; }
+        50% { transform: scale(0.65); opacity: .55; }
+    }
+
+    /* ==================== 原型容器 ==================== */
+    .dg-demo {
+        position: relative;
+        margin: 18px 0 10px; padding: 18px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-start;
+    }
+    .dg-demo .uf { position: static; }
+    .dg-card {
+        display: flex; flex-direction: column; gap: 7px;
+        padding: 14px; border-radius: var(--radius);
+        background: repeating-linear-gradient(0deg, #fff, #fff);
+        border: 1px dashed var(--border);
+    }
+    .dg-card-label {
+        font-size: 11px; color: var(--text-muted); font-family: var(--mono);
+        display: flex; justify-content: space-between; gap: 10px;
+    }
+
+    /* 共存示意：缩小版应用壳 */
+    .dg-stage {
+        position: relative; overflow: hidden;
+        width: 100%; max-width: 860px; height: 560px;
+        margin: 16px auto;
+        background: var(--bg);
+        border: 1px solid var(--border); border-radius: var(--radius);
+        box-shadow: var(--shadow-sm);
+    }
+    .dg-stage-header {
+        display: flex; align-items: center; justify-content: space-between;
+        height: 48px; padding: 0 18px; background: var(--card-bg);
+        border-bottom: 1px solid var(--border);
+    }
+    .dg-stage-brand { display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 600; }
+    .dg-stage-logo {
+        width: 26px; height: 26px; border-radius: 7px; color: #fff;
+        background: linear-gradient(135deg, var(--primary), #ff9500);
+        display: grid; place-items: center; font-size: 14px; font-weight: 700;
+    }
+    .dg-stage-right { display: flex; align-items: center; gap: 12px; }
+    .dg-conn {
+        display: flex; align-items: center; gap: 6px; font-size: 12px;
+        background: var(--success-light); color: var(--success);
+        border-radius: 20px; padding: 3px 10px;
+    }
+    .dg-conn i { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
+    .dg-gear { color: var(--text-muted); font-size: 15px; }
+    .dg-stage-tabs {
+        display: flex; gap: 4px; padding: 0 16px; background: var(--card-bg);
+        border-bottom: 1px solid var(--border); font-size: 12.5px;
+    }
+    .dg-stage-tabs span { padding: 10px 12px; color: var(--text-secondary); border-bottom: 2px solid transparent; }
+    .dg-stage-tabs .on { color: var(--primary); border-bottom-color: var(--primary); font-weight: 500; }
+    .dg-stage-body { padding: 16px 18px 132px; }
+    .dg-panel {
+        background: var(--card-bg); border: 1px solid var(--border);
+        border-radius: var(--radius); padding: 14px; margin-bottom: 12px;
+    }
+    .dg-panel h5 { margin: 0 0 8px; font-size: 12.5px; font-weight: 600; }
+    .dg-fake-input {
+        display: flex; align-items: center; gap: 8px;
+        height: 32px; padding: 0 10px; border-radius: var(--radius-sm);
+        border: 1px solid var(--primary); background: var(--card-bg);
+        box-shadow: 0 0 0 3px var(--primary-light);
+        font-family: var(--mono); font-size: 11.5px; color: var(--text-secondary);
+    }
+    .dg-caret { width: 1px; height: 15px; background: var(--primary); animation: ufBlink 1s steps(1) infinite; }
+    @keyframes ufBlink { 50% { opacity: 0; } }
+    .dg-stage .uf { position: absolute; right: 24px; bottom: 24px; }
+    .dg-stage .uf-pill { position: absolute; right: 24px; bottom: 24px; }
+    /* 模拟 toast：证明右上与右下互不打扰 */
+    .dg-fake-toast {
+        position: absolute; top: 64px; right: 24px;
+        max-width: 300px; padding: 10px 14px; border-radius: var(--radius);
+        background: var(--secondary); color: #fff; font-size: 12px;
+        box-shadow: var(--shadow-lg);
+    }
+    .dg-level {
+        position: absolute; left: 14px; bottom: 10px;
+        font-family: var(--mono); font-size: 10.5px; color: var(--text-muted);
+    }
+    .dg-caption { text-align: center; font-size: 12px; color: var(--text-muted); margin: 0 0 8px; }
+
+    pre.dg-flow { font-size: 12px; line-height: 1.55; }
+
+    /* 响应式展示：模拟 ≤1024 视口 */
+    .dg-narrow { width: 340px; }
+    .dg-narrow .uf { width: 304px; padding: 11px 12px 10px; }
+    .dg-narrow .uf-hint { display: none; }
+    .dg-narrow .uf-actions { gap: 6px; }
+
+    @media (max-width: 720px) {
+        .dg-wrap { padding: 28px 16px 72px; }
+        h1 { font-size: 24px; }
+        .dg-demo { padding: 12px; }
+        .uf { width: 100%; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .uf * { animation: none !important; transition: none !important; }
+    }
+</style>
+</head>
+<body>
+<div class="dg-wrap">
+
+    <p class="dg-eyebrow">交互设计说明 · 仅设计，不含实现</p>
+    <h1>自动更新：后台执行 + 小浮窗</h1>
+    <p class="dg-meta">DashVector-Manager · 涉及 <code>templates/index.html</code>、<code>app.py</code> · 2026-12-16</p>
+
+    <div class="dg-lede">
+        目标：把「确认弹窗 → 全屏进度遮罩 → 失败 toast 三秒消失」改成「后台检查/下载 + 右下角常驻小浮窗」。
+        用户全程可继续用；浮窗只做状态播报与必要决策，不抢焦点、不遮挡编辑、不新增任何框架或依赖。
+    </div>
+
+    <h2><span class="dg-num">00</span>现状与约束</h2>
+
+    <p>设计前已核对现有实现，以下事实直接决定了方案的形状：</p>
+
+    <h3>现有的阻塞点</h3>
+    <ul>
+        <li><strong>发现新版本</strong>走 <code>showConfirm</code> 模态框（<code>templates/index.html</code> 的 <code>promptUpdateFlow</code>），带遮罩、抢焦点，只能「立即更新 / 忽略」二选一。</li>
+        <li><strong>下载</strong>复用 <code>#update-modal</code> 全屏遮罩（<code>z-index:1000</code>），每 400ms 轮询一次进度，最长等 15 分钟；期间主页面不可操作。</li>
+        <li><strong>失败</strong>只弹一条 3 秒 toast，用户切个 tab 就再也看不到失败原因；失败文案里还带完整 URL，toast 最大宽度 400px 必然溢出。</li>
+        <li><strong>检查更新</strong>成功且已是最新时，只在手动检查时弹 toast；自动检查静默。</li>
+    </ul>
+
+    <h3>已经具备、可以直接复用的能力</h3>
+    <ul>
+        <li>后端下载已经是<strong>独立守护线程</strong>（<code>app.py</code> 的 <code>_download_update_worker</code>），状态机为 <code>idle / downloading / downloaded / applying / error</code>，前端只是「读数的人」——这一点是整套方案成立的前提。</li>
+        <li>进度接口 <code>/api/download_progress</code> 已返回 <code>status / progress / error</code>，<code>progress = -1</code> 表示总大小未知。</li>
+        <li>失败文案已按「网络超时 / 403 限流 / 校验不通过 / 目录不可写」分类生成（<code>_describe_update_failure</code>），前端只需归类，不必重写文案。</li>
+        <li>网络重试已内置 3 次、退避 1s/2s/4s；<code>apply</code> 前会二次校验哈希。</li>
+        <li>层级体系：header <code>10</code> → 设置弹层 <code>999</code> → 通用弹窗 <code>1000</code> → 阻塞 loading <code>1500</code> → toast <code>2000</code>。</li>
+        <li>窗口默认 1280×820，最小 960×640；设计断点因此按 <strong>1024</strong> 与 <strong>960</strong> 处理。</li>
+    </ul>
+
+    <h3>四个必须尊重的硬约束</h3>
+    <div class="dg-warn">
+        <b>① 没有取消下载的接口。</b>因此不设计「取消」按钮，下载态只允许隐藏浮窗，不允许终止线程。<br>
+        <b>② 关窗口 = 进程退出。</b>Flask 是守护线程，关掉 pywebview 窗口后进程结束，下载随之中断；下次启动 <code>cleanup_update_files</code> 会删掉 <code>.part</code> <em>以及已经下载好的 <code>.new</code></em>。所以「下次启动继续安装」当前不成立，文案必须写明。<br>
+        <b>③ 校验阶段没有独立状态。</b>worker 要等校验完才把 <code>status</code> 置为 <code>downloaded</code>，所以 UI 用 <code>downloading &amp;&amp; progress &ge; 100</code> 推断「校验中」，不需要改后端。<br>
+        <b>④ 重试时进度会被打回 0。</b><code>on_retry</code> 会把 <code>progress</code> 置 0，UI 不能机械地让进度条往回缩。
+    </div>
+
+    <p>另外有两处后端字段缺口，会直接影响验收文案，已在文末「实现映射与接口差异」中列出最小增补建议；<strong>本轮不写实现</strong>。</p>
+
+    <h2><span class="dg-num">01</span>位置</h2>
+
+    <h3>推荐：右下角常驻</h3>
+    <p>
+        <span class="dg-spec">position: fixed</span>
+        <span class="dg-spec">right: 24px</span>
+        <span class="dg-spec">bottom: 24px</span>
+        <span class="dg-spec">width: 320px</span>
+        <span class="dg-spec">z-index: 900</span>
+    </p>
+    <p>理由：</p>
+    <ul>
+        <li><strong>右上已经被占满</strong>：toast 容器固定在 <code>top:70px / right:24px</code>，header 的版本徽标、齿轮、连接状态也都在右上。浮窗放右上必然和 toast 抢同一条视觉通道，而更新状态是「持续」的、toast 是「瞬时」的，混在一起会互相淹没。</li>
+        <li><strong>左下不行</strong>：侧栏宽 280px，底部是 Embedding 模型管理区，浮窗会盖住列表最后一项。</li>
+        <li><strong>右下是内容区的视觉末端</strong>：文档页的过滤表达式、搜索页的查询框、管理页的导入表单都在内容区<em>顶部</em>；右下角只在用户滚到页面最底部时才靠近数据，且通过预留内边距（见第 4 节）可以完全避开最后一行。</li>
+        <li>320px 的宽度刚好是「标题 + 一行副文案 + 一排按钮」的最小舒适宽度，也是现有 <code>.confirm-modal</code>（380px）与 toast <code>max-width:400px</code> 之间的合理档位，在 960px 最小窗口下仍留有 640px 的主内容宽度。</li>
+    </ul>
+
+    <h3>备选：header 正下方右侧</h3>
+    <p>
+        <span class="dg-spec">top: 64px</span>
+        <span class="dg-spec">right: 24px</span>
+        <span class="dg-spec">width: 320px</span>
+    </p>
+    <p>
+        优点是紧贴版本徽标，语义连续、「通知感」更强。但它和 toast 的起点只差 6px，必须把 toast 容器整体下移或让两者互相排队，改动面反而更大；
+        而且检查/下载期间浮窗会长期压在「概览」首屏卡片的右上角，比右下角更靠近用户第一眼要看的数据。
+        <strong>仅当产品希望更新提示更像系统级通知时才选它。</strong>
+    </p>
+
+    <h3>层级关系（关键）</h3>
+    <table class="dg-table dg-table--wide">
+        <thead>
+            <tr><th>层</th><th>组件</th><th>z-index</th><th>与浮窗的关系</th></tr>
+        </thead>
+        <tbody>
+            <tr><td>1</td><td>header / 版本徽标</td><td><code>10</code></td><td>徽标是浮窗的第二个入口（红点）</td></tr>
+            <tr><td>2</td><td><strong>更新浮窗（新增）</strong></td><td><code>900</code></td><td>高于页面内容，低于所有一次性浮层</td></tr>
+            <tr><td>3</td><td>设置弹层 <code>.dvm-overlay</code></td><td><code>999</code></td><td><strong>设置打开时浮窗被遮罩盖住</strong>，让位于设置；设置「关于」页本来就是完整的更新入口</td></tr>
+            <tr><td>4</td><td>通用弹窗 / 确认框 <code>.modal-overlay</code></td><td><code>1000</code></td><td>浮窗永远不遮挡确认框，用户点「删除集合」时不会被更新浮窗压住按钮</td></tr>
+            <tr><td>5</td><td>阻塞 loading</td><td><code>1500</code></td><td>覆盖浮窗，符合「正在执行阻塞操作」的语义</td></tr>
+            <tr><td>6</td><td>toast</td><td><code>2000</code></td><td>覆盖浮窗；两者物理位置分离（右上/右下），不打架</td></tr>
+        </tbody>
+    </table>
+    <div class="dg-note">
+        <b>两条硬规则：</b>浮窗的 z-index 必须严格小于 <code>999</code>（否则会盖住设置弹层和确认框）；同时必须大于 <code>10</code>（否则会被 header 或表格的 sticky 单元格压住）。<code>900</code> 是唯一同时满足两者的空档。
+    </div>
+
+    <h2><span class="dg-num">02</span>状态与文案</h2>
+
+    <p>状态由后端字段推导，不新增后端状态机。文案原则：标题 16 字以内、副文案 28 字以内、动词开头、不用感叹号、不出现堆栈或原始异常，URL 一律收进「详情」。</p>
+
+    <table class="dg-table dg-table--wide">
+        <thead>
+            <tr><th>状态</th><th>触发条件</th><th>标题文案</th><th>副文案</th><th>可用操作</th></tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td>检查中<br><span class="dg-spec">checking</span></td>
+                <td>前端请求 <code>/api/check_update</code> 未返回；<strong>超过 800ms 才显示</strong>，避免闪一下</td>
+                <td>正在检查更新…</td>
+                <td>通常几秒内完成</td>
+                <td>收起（无取消）</td>
+            </tr>
+            <tr>
+                <td>已是最新<br><span class="dg-spec">uptodate</span></td>
+                <td><code>has_update = false</code></td>
+                <td>已是最新版本 v1.1.3</td>
+                <td>无需更新</td>
+                <td>收起；<strong>4 秒后自动消失</strong>（仅手动检查时出现）</td>
+            </tr>
+            <tr>
+                <td>发现新版本<br><span class="dg-spec">available</span></td>
+                <td><code>has_update = true</code> 且 <code>can_auto_update = true</code></td>
+                <td>发现新版本 v1.2.0</td>
+                <td>当前 v1.1.3 → 最新 v1.2.0 · 91.2 MB</td>
+                <td>立即更新（主）/ 稍后；展开后：忽略此版本、查看发布说明</td>
+            </tr>
+            <tr>
+                <td>仅手动下载<br><span class="dg-spec">manual</span></td>
+                <td><code>can_auto_update = false</code>：macOS、源码运行、安装目录只读</td>
+                <td>macOS 暂不支持自动更新<br>安装目录不可写<br>源码运行不支持自动更新</td>
+                <td>v1.2.0 可手动下载后替换安装</td>
+                <td>前往下载（主）/ 稍后</td>
+            </tr>
+            <tr>
+                <td>下载中<br><span class="dg-spec">downloading</span></td>
+                <td><code>status = downloading</code> 且 <code>0 &le; progress &lt; 100</code></td>
+                <td>正在下载 v1.2.0</td>
+                <td>已下载 38.4 MB / 91.2 MB · 42%<br>（总大小未知时只显示「已下载 38.4 MB」）</td>
+                <td>收起 / 关闭（不中断）；展开：查看详情</td>
+            </tr>
+            <tr>
+                <td>重试中<br><span class="dg-spec">retrying</span></td>
+                <td>进度由 &gt;0 突然回落，或 <code>progress</code> 被置 0 且仍在 <code>downloading</code></td>
+                <td>网络波动，正在重试</td>
+                <td>已自动重试，最多 3 次</td>
+                <td>收起 / 关闭；连续失败后转失败态</td>
+            </tr>
+            <tr>
+                <td>校验中<br><span class="dg-spec">verifying</span></td>
+                <td><code>status = downloading</code> 且 <code>progress &ge; 100</code>（worker 校验完才置 downloaded）</td>
+                <td>正在校验安装包…</td>
+                <td>校验通过后即可安装</td>
+                <td>收起</td>
+            </tr>
+            <tr>
+                <td>等待重启<br><span class="dg-spec">ready</span></td>
+                <td><code>status = downloaded</code></td>
+                <td>v1.2.0 已准备就绪</td>
+                <td>重启应用后生效，约 3 秒</td>
+                <td>立即重启更新（主）/ 关闭；<strong>不提供「稍后到下次启动」</strong></td>
+            </tr>
+            <tr>
+                <td>重启中<br><span class="dg-spec">applying</span></td>
+                <td><code>status = applying</code></td>
+                <td>正在重启…</td>
+                <td>应用会自动关闭并重新打开</td>
+                <td>无（按钮禁用）</td>
+            </tr>
+            <tr>
+                <td rowspan="5">失败<br><span class="dg-spec">failed</span></td>
+                <td><code>error</code> 含「网络连接异常或超时」</td>
+                <td>下载失败：网络超时</td>
+                <td>已自动重试 3 次仍未成功</td>
+                <td rowspan="5">重试（主）/ 手动下载 / 收起；<br>「校验不通过」与「目录不可写」不提供重试</td>
+            </tr>
+            <tr><td><code>error</code> 含「403」「限流」</td><td>下载失败：请求被限流</td><td>GitHub 请求过于频繁，请稍后再试</td></tr>
+            <tr><td><code>error</code> 含「校验不通过」</td><td>安装包校验未通过</td><td>文件不完整或已被修改，已删除</td></tr>
+            <tr><td><code>error</code> 含「无法写入」「目录不可写」</td><td>无法写入安装目录</td><td>目录只读或磁盘空间不足</td></tr>
+            <tr><td>其他</td><td>更新失败</td><td>截断到 2 行的原因，可展开看全文</td></tr>
+            <tr>
+                <td>检查失败<br><span class="dg-spec">check_failed</span></td>
+                <td><code>/api/check_update</code> 返回 502</td>
+                <td>检查更新失败</td>
+                <td>网络异常或超时（自动检查时<strong>不显示</strong>）</td>
+                <td>重试 / 打开 Releases / 收起</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h3>出现时机（避免变成新的打扰）</h3>
+    <ul>
+        <li><strong>启动自动检查</strong>（现有 <code>setTimeout(checkUpdate, 2000)</code>）：有新版本才升起浮窗；已是最新、检查失败都<strong>完全不出现</strong>——这与现有「自动检查失败静默」的行为一致。</li>
+        <li><strong>手动检查</strong>（设置「关于」页）：因为设置弹层 <code>999</code> 会盖住浮窗，结果只留在设置页的内联状态里，<strong>不重复弹浮窗</strong>；用户在设置里点「立即更新」后，设置关闭，浮窗接管进度。</li>
+        <li><strong>检查耗时超过 8 秒</strong>：副文案追加「网络较慢，仍在检查…」；<strong>不设前端硬超时</strong>，最终结果以后端返回为准（后端连接 10s + 读取 30s，最多 3 次退避重试）。</li>
+        <li>下载过程只要字节数在增长就保持安静；60 秒无增长才切到「连接似乎停滞，正在重试」。</li>
+    </ul>
+
+    <h2><span class="dg-num">03</span>可操作性</h2>
+
+    <h3>三档收缩，保证「随时能找回」</h3>
+    <table class="dg-table dg-table--wide">
+        <thead><tr><th>形态</th><th>尺寸</th><th>触发</th><th>保留信息</th></tr></thead>
+        <tbody>
+            <tr><td>完整浮窗</td><td>320 × 约 96~150px</td><td>默认 / 点胶囊或浮球还原</td><td>标题、副文案、进度、全部操作</td></tr>
+            <tr><td>胶囊</td><td>高 40px，宽自适应（约 150~190px）</td><td>点「–」收起</td><td>状态点 + 短语 + 百分比（如「更新 42%」）</td></tr>
+            <tr><td>圆形浮球</td><td>40 × 40px</td><td>点「×」关闭</td><td>只留图标 + 右下角 8px 状态点（下载中呼吸动画）</td></tr>
+        </tbody>
+    </table>
+    <p>
+        <strong>「关闭」不等于取消：</strong>tooltip 固定为「隐藏浮窗，下载继续」，下载态没有「取消下载」这个选项（后端无对应接口，强行加需要终止线程的语义，风险大于收益）。
+        唯一会真正消失的状态是「已是最新」（4 秒后自动收起）和用户主动「忽略此版本」。
+    </p>
+
+    <h3>关掉之后在哪再看到</h3>
+    <ul>
+        <li><strong>右下角浮球</strong>（默认落点）：40px，同位置，点击还原完整浮窗。</li>
+        <li><strong>header 版本徽标加状态点</strong>：<code>7px</code> 圆点、<code>box-shadow: 0 0 0 2px var(--card-bg)</code> 做镂空描边，贴徽标右上角。
+            <ul>
+                <li>发现新版本 / 下载中 / 已就绪：橙色点，下载中带 1.6s 呼吸动画；</li>
+                <li>失败：红色点；</li>
+                <li>已是最新：无点。</li>
+            </ul>
+        </li>
+        <li><strong>徽标点击优先级</strong>：有状态点时点击徽标<strong>唤出浮窗</strong>；无状态点时维持现状（打开设置「关于」）。齿轮按钮始终进设置，所以没有丢失原入口。浮窗内的「详情」再链接到设置「关于」。</li>
+        <li><strong>设置 → 关于</strong>：始终可查看版本与手动检查，是兜底入口（已有）。</li>
+    </ul>
+
+    <h3>稍后提醒与忽略</h3>
+    <ul>
+        <li><strong>「稍后」</strong>（仅 <span class="dg-spec">available</span> / <span class="dg-spec">manual</span> / <span class="dg-spec">failed</span>）：写 <code>localStorage.UpdateSnoozeUntil = now + 24h</code>，浮窗降到浮球，<strong>24 小时内不自动升起</strong>；徽标橙点常驻，点击可随时查看。</li>
+        <li><strong>再次出现的时机</strong>：24 小时到期后的下一次启动、或用户手动检查、或用户点徽标/浮球。不会在用户正打字时突然升起。</li>
+        <li><strong>「忽略此版本」</strong>：藏在展开区里的文字按钮，复用现有的 <code>IgnoreUpdateVersion_&lt;version&gt;</code> 键，语义与现在完全一致——自动检查不再提示、手动检查仍提示。撤销入口放在设置「关于」。</li>
+        <li><strong>ready 态不提供「稍后」</strong>：因为关窗口会丢掉已下载的包（见第 4 节），给「稍后」等于诱导用户做有损操作。</li>
+    </ul>
+
+    <h3>键盘与无障碍</h3>
+    <ul>
+        <li>浮窗容器 <code>role="status" aria-live="polite"</code>，只播报标题变化；进度条 <code>role="progressbar"</code> 带 <code>aria-valuenow</code>。</li>
+        <li>不 <code>autofocus</code>、不调用 <code>focus()</code>；内部按钮按 DOM 顺序排在页面最后，Tab 能到但不打断当前输入。</li>
+        <li><code>Esc</code> 不关闭浮窗（避免和弹窗的 Esc 语义冲突），只作用于按钮自身的回车/空格。</li>
+        <li><code>prefers-reduced-motion</code> 下关闭所有动画（含呼吸点与进度条纹）。</li>
+    </ul>
+
+    <h2><span class="dg-num">04</span>不打断原则</h2>
+
+    <h3>焦点与视觉</h3>
+    <ul>
+        <li>浮窗无遮罩、无 backdrop、无 <code>display:flex; inset:0</code>，只占右下 320×约 120px。</li>
+        <li>出现动画只有 <code>opacity 0→1</code> + <code>translateY(8px→0)</code>，160ms；不做缩放、不做抖动，避免吸引注意。</li>
+        <li>状态更新<strong>只改文本与进度条宽度</strong>，不重建 DOM，否则读屏会整段重念。</li>
+    </ul>
+
+    <h3>不遮挡当前编辑</h3>
+    <p>
+        浮窗出现时给滚动容器加底部余量：展开 <code>padding-bottom: 96px</code>，收起 <code>56px</code>（由 <code>body.has-update-float</code> 控制，作用于 <code>.tab-content</code>）。
+        这只是增加滚动余量，<strong>不改变 scrollTop、不移动已聚焦元素</strong>，所以正在填过滤表达式或导入表单时不会跳。
+        文档页过滤输入、搜索页查询框都在内容区顶部，物理上离右下角很远。
+    </p>
+
+    <h3>后台运行时可做的操作（结论）</h3>
+    <table class="dg-table dg-table--wide">
+        <thead><tr><th>操作</th><th>下载中</th><th>说明</th></tr></thead>
+        <tbody>
+            <tr><td>切 tab</td><td>可以</td><td>下载在 Flask 线程里，与前端页面无关；轮询必须挂在全局模块（初始化一次），不能放在 tab 渲染函数里，否则切 tab 会停表</td></tr>
+            <tr><td>切集合 / 切连接</td><td>可以</td><td>只影响 <code>/api/*</code> 业务请求，不触碰更新状态</td></tr>
+            <tr><td>打开设置</td><td>可以</td><td>设置 <code>999</code> 会盖住浮窗，关掉后浮窗仍在原状态</td></tr>
+            <tr><td>打开确认框 / 弹窗</td><td>可以</td><td>弹窗 <code>1000</code> 在浮窗之上，不会被遮挡</td></tr>
+            <tr><td>执行搜索 / 可视化 / 导入</td><td>可以</td><td>互不影响；导入进度卡片本身在内容流里，浮窗只覆盖其下方预留的空白</td></tr>
+            <tr><td>隐藏浮窗</td><td>可以</td><td>仅视觉隐藏，不中断</td></tr>
+            <tr><td>关闭应用窗口</td><td><strong>会中断</strong></td><td>进程退出 → 下载线程终止 → 下次启动删掉 <code>.part</code>；已下载完成的 <code>.new</code> 也会在下次启动被删，等于白下</td></tr>
+            <tr><td>结束进程 / 系统重启</td><td><strong>会中断</strong></td><td>同上</td></tr>
+            <tr><td>点「立即重启更新」</td><td>—</td><td>预期行为：<code>apply</code> 成功后 1 秒退出旧进程并拉起新进程</td></tr>
+        </tbody>
+    </table>
+    <div class="dg-danger">
+        <b>必须写进文案的结论：</b>下载中与「已就绪」两种状态下，浮窗要有一行明确提示——「关闭应用窗口将中断并丢弃本次更新」。<code>ready</code> 态的副文案改为「重启应用后生效；关闭窗口会丢弃本次下载」。这两句不是恐吓，是当前 <code>cleanup_update_files</code> 的真实行为。
+    </div>
+
+    <h3>进度回退的处理</h3>
+    <p>
+        后端重试前会把 <code>progress</code> 置 0。UI 收到「进度变小且仍在 <code>downloading</code>」时：
+        保持当前进度条宽度不变、切换到不确定条纹动画，标题临时改为「网络波动，正在重试」，待进度重新超过历史峰值再恢复常规进度显示。
+        这样用户看到的是「卡了一下继续走」，而不是「下载倒退」。
+    </p>
+
+    <h2><span class="dg-num">05</span>窄屏与长文案</h2>
+
+    <h3>断点</h3>
+    <table class="dg-table dg-table--wide">
+        <thead><tr><th>视口宽度</th><th>浮窗表现</th></tr></thead>
+        <tbody>
+            <tr><td>&gt; 1024px</td><td>右下 24/24，宽 320，标题单行，副文案最多 2 行，操作一行排开</td></tr>
+            <tr><td>960 ~ 1024px（窗口最小 960）</td><td>右下 16/16，宽 304；隐藏「后台进行，可继续操作」这类辅助 hint，保留百分比；操作按钮允许换行，最多两行</td></tr>
+            <tr><td>&lt; 880px（仅浏览器直开时可能出现）</td><td>变成贴底横条：<code>left:12px; right:12px; bottom:12px; width:auto</code>，圆角 10，详情向上展开</td></tr>
+        </tbody>
+    </table>
+
+    <h3>长文案</h3>
+    <ul>
+        <li><strong>标题</strong>：<code>white-space: nowrap</code> + <code>text-overflow: ellipsis</code>，超过约 18 个汉字截断；标题里只放「动作 + 版本号」，不塞原因。</li>
+        <li><strong>副文案</strong>：<code>-webkit-line-clamp: 2</code>，最多两行；超长原因不放在这里。</li>
+        <li><strong>失败详情</strong>：默认折叠为 2 行，点「展开」后 <code>max-height: 160px; overflow-y: auto</code> 内部滚动，不撑高浮窗；<code>word-break: break-all</code> 让 URL 正常折行；原始错误用 <code>var(--mono) 11.5px</code>。</li>
+        <li>展开/收起用 <code>aria-expanded</code>；展开只增高，最宽仍是 320，不会横向溢出。</li>
+        <li>数字统一格式：大小保留一位小数 + <code>MB</code>，百分比取整；下载中同时给「已下载 / 总量」，让用户能判断是网络慢还是卡住。</li>
+    </ul>
+
+    <h2><span class="dg-num">06</span>原型</h2>
+
+    <p>以下为纯 HTML/CSS 静态原型，配色直接取自 <code>:root</code> 变量，暗色主题下自动跟随（<code>[data-theme="dark"]</code> 覆盖的变量已存在）。</p>
+
+    <h3>6.1 各状态外观</h3>
+    <div class="dg-demo">
+        <div class="dg-card">
+            <div class="dg-card-label"><span>available · 发现新版本</span><span>320 × 118</span></div>
+            <div class="uf" data-state="available" role="status" aria-live="polite">
+                <div class="uf-head">
+                    <span class="uf-icon" aria-hidden="true">↑</span>
+                    <div class="uf-text">
+                        <p class="uf-title">发现新版本 v1.2.0</p>
+                        <p class="uf-sub">当前 v1.1.3 → 最新 v1.2.0 · 91.2 MB</p>
+                    </div>
+                    <button class="uf-ghost" aria-label="收起">–</button>
+                    <button class="uf-ghost" aria-label="关闭，稍后可再打开">×</button>
+                </div>
+                <div class="uf-actions">
+                    <button class="uf-btn uf-btn--primary">立即更新</button>
+                    <button class="uf-btn">稍后</button>
+                    <span class="uf-grow"></span>
+                    <button class="uf-link">忽略此版本</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="dg-card">
+            <div class="dg-card-label"><span>downloading · 下载中</span><span>320 × 96</span></div>
+            <div class="uf" data-state="downloading" role="status" aria-live="polite">
+                <div class="uf-head">
+                    <span class="uf-icon" aria-hidden="true">↓</span>
+                    <div class="uf-text">
+                        <p class="uf-title">正在下载 v1.2.0</p>
+                        <p class="uf-sub">已下载 38.4 MB / 91.2 MB · 42%</p>
+                    </div>
+                    <button class="uf-ghost" aria-label="收起">–</button>
+                    <button class="uf-ghost" aria-label="隐藏浮窗，下载继续">×</button>
+                </div>
+                <div class="uf-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42">
+                    <div class="uf-bar" style="width:42%"></div>
+                </div>
+                <div class="uf-foot">
+                    <span class="uf-hint">后台进行，可继续操作</span>
+                    <button class="uf-link">详情</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="dg-card">
+            <div class="dg-card-label"><span>downloading · 总量未知</span><span>320 × 96</span></div>
+            <div class="uf" data-state="downloading" role="status" aria-live="polite">
+                <div class="uf-head">
+                    <span class="uf-icon" aria-hidden="true">↓</span>
+                    <div class="uf-text">
+                        <p class="uf-title">正在下载 v1.2.0</p>
+                        <p class="uf-sub">已下载 38.4 MB</p>
+                    </div>
+                    <button class="uf-ghost" aria-label="收起">–</button>
+                    <button class="uf-ghost" aria-label="隐藏浮窗，下载继续">×</button>
+                </div>
+                <div class="uf-track" role="progressbar" aria-valuetext="进行中，总量未知">
+                    <div class="uf-bar uf-bar--indeterminate"></div>
+                </div>
+                <div class="uf-foot">
+                    <span class="uf-hint">后台进行，可继续操作</span>
+                    <button class="uf-link">详情</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="dg-card">
+            <div class="dg-card-label"><span>retrying · 网络波动</span><span>320 × 96</span></div>
+            <div class="uf" data-state="downloading" role="status" aria-live="polite">
+                <div class="uf-head">
+                    <span class="uf-icon" aria-hidden="true">⟳</span>
+                    <div class="uf-text">
+                        <p class="uf-title">网络波动，正在重试</p>
+                        <p class="uf-sub">已自动重试，最多 3 次</p>
+                    </div>
+                    <button class="uf-ghost" aria-label="收起">–</button>
+                    <button class="uf-ghost" aria-label="隐藏浮窗，下载继续">×</button>
+                </div>
+                <div class="uf-track" role="progressbar" aria-valuetext="重试中">
+                    <div class="uf-bar uf-bar--indeterminate"></div>
+                </div>
+                <div class="uf-foot">
+                    <span class="uf-hint">保持上次进度，不倒退</span>
+                    <button class="uf-link">详情</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="dg-card">
+            <div class="dg-card-label"><span>verifying · 校验中</span><span>320 × 96</span></div>
+            <div class="uf" data-state="verifying" role="status" aria-live="polite">
+                <div class="uf-head">
+                    <span class="uf-icon" aria-hidden="true">✓</span>
+                    <div class="uf-text">
+                        <p class="uf-title">正在校验安装包…</p>
+                        <p class="uf-sub">校验通过后即可安装</p>
+                    </div>
+                    <button class="uf-ghost" aria-label="收起">–</button>
+                    <button class="uf-ghost" aria-label="隐藏浮窗，下载继续">×</button>
+                </div>
+                <div class="uf-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+                    <div class="uf-bar" style="width:100%"></div>
+                </div>
+                <div class="uf-foot">
+                    <span class="uf-hint">正在比对 SHA256 与文件大小</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="dg-card">
+            <div class="dg-card-label"><span>ready · 等待重启</span><span>320 × 118</span></div>
+            <div class="uf" data-state="ready" role="status" aria-live="polite">
+                <div class="uf-head">
+                    <span class="uf-icon" aria-hidden="true">✓</span>
+                    <div class="uf-text">
+                        <p class="uf-title">v1.2.0 已准备就绪</p>
+                        <p class="uf-sub">重启后生效，约 3 秒；关闭窗口会丢弃本次下载</p>
+                    </div>
+                    <button class="uf-ghost" aria-label="收起">–</button>
+                    <button class="uf-ghost" aria-label="隐藏浮窗">×</button>
+                </div>
+                <div class="uf-actions">
+                    <button class="uf-btn uf-btn--primary">立即重启更新</button>
+                    <span class="uf-grow"></span>
+                    <button class="uf-link">稍后再说</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="dg-card">
+            <div class="dg-card-label"><span>failed · 校验不通过</span><span>320 × 142</span></div>
+            <div class="uf" data-state="failed" role="status" aria-live="polite">
+                <div class="uf-head">
+                    <span class="uf-icon" aria-hidden="true">!</span>
+                    <div class="uf-text">
+                        <p class="uf-title">安装包校验未通过</p>
+                        <p class="uf-sub">文件不完整或已被修改，已删除</p>
+                    </div>
+                    <button class="uf-ghost" aria-label="收起">–</button>
+                    <button class="uf-ghost" aria-label="关闭">×</button>
+                </div>
+                <div class="uf-actions">
+                    <button class="uf-btn uf-btn--primary">重新下载</button>
+                    <button class="uf-btn">手动下载</button>
+                    <span class="uf-grow"></span>
+                    <button class="uf-link">展开详情</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="dg-card">
+            <div class="dg-card-label"><span>failed · 长文案折叠（展开态）</span><span>320 × 214</span></div>
+            <div class="uf" data-state="failed" role="status" aria-live="polite">
+                <div class="uf-head">
+                    <span class="uf-icon" aria-hidden="true">!</span>
+                    <div class="uf-text">
+                        <p class="uf-title">下载失败：网络超时</p>
+                        <p class="uf-sub">已自动重试 3 次仍未成功</p>
+                    </div>
+                    <button class="uf-ghost" aria-label="收起">–</button>
+                    <button class="uf-ghost" aria-label="关闭">×</button>
+                </div>
+                <div class="uf-details is-open">
+                    <p class="uf-full">下载安装包失败：网络连接异常或超时（The read operation timed out），请检查网络或代理后重试，也可手动下载：https://github.com/dqget/DashVector-Manager/releases/tag/v1.2.0</p>
+                    <p class="uf-kv">步骤：下载安装包 · 尝试 4/4</p>
+                </div>
+                <div class="uf-actions">
+                    <button class="uf-btn uf-btn--primary">重试</button>
+                    <button class="uf-btn">手动下载</button>
+                    <span class="uf-grow"></span>
+                    <button class="uf-link">收起详情</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="dg-card">
+            <div class="dg-card-label"><span>manual · macOS / 只读目录</span><span>320 × 118</span></div>
+            <div class="uf" data-state="manual" role="status" aria-live="polite">
+                <div class="uf-head">
+                    <span class="uf-icon" aria-hidden="true">↗</span>
+                    <div class="uf-text">
+                        <p class="uf-title">macOS 暂不支持自动更新</p>
+                        <p class="uf-sub">v1.2.0 可手动下载后替换安装</p>
+                    </div>
+                    <button class="uf-ghost" aria-label="收起">–</button>
+                    <button class="uf-ghost" aria-label="关闭">×</button>
+                </div>
+                <div class="uf-actions">
+                    <button class="uf-btn uf-btn--primary">前往下载</button>
+                    <button class="uf-btn">稍后</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="dg-card">
+            <div class="dg-card-label"><span>checking · 检查中</span><span>320 × 74</span></div>
+            <div class="uf" data-state="checking" role="status" aria-live="polite">
+                <div class="uf-head">
+                    <span class="uf-icon" aria-hidden="true"><span class="uf-spin">◔</span></span>
+                    <div class="uf-text">
+                        <p class="uf-title">正在检查更新…</p>
+                        <p class="uf-sub">通常几秒内完成</p>
+                    </div>
+                    <button class="uf-ghost" aria-label="收起">–</button>
+                    <button class="uf-ghost" aria-label="关闭">×</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="dg-card">
+            <div class="dg-card-label"><span>uptodate · 已是最新</span><span>320 × 74 · 4s 后消失</span></div>
+            <div class="uf" data-state="uptodate" role="status" aria-live="polite">
+                <div class="uf-head">
+                    <span class="uf-icon" aria-hidden="true">✓</span>
+                    <div class="uf-text">
+                        <p class="uf-title">已是最新版本 v1.1.3</p>
+                        <p class="uf-sub">无需更新</p>
+                    </div>
+                    <button class="uf-ghost" aria-label="收起">–</button>
+                    <button class="uf-ghost" aria-label="关闭">×</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="dg-card">
+            <div class="dg-card-label"><span>applying · 重启中</span><span>320 × 86</span></div>
+            <div class="uf" data-state="applying" role="status" aria-live="polite">
+                <div class="uf-head">
+                    <span class="uf-icon" aria-hidden="true"><span class="uf-spin">◔</span></span>
+                    <div class="uf-text">
+                        <p class="uf-title">正在重启…</p>
+                        <p class="uf-sub">应用会自动关闭并重新打开</p>
+                    </div>
+                </div>
+                <div class="uf-actions">
+                    <button class="uf-btn uf-btn--primary" disabled>正在更新</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <h3>6.2 收起态与徽标入口</h3>
+    <div class="dg-demo" style="align-items:center;">
+        <div class="dg-card">
+            <div class="dg-card-label"><span>胶囊（收起）</span><span>40 高</span></div>
+            <span class="uf-pill">
+                <span class="uf-dot"></span>正在下载<span class="uf-sep">·</span><span class="uf-pct">42%</span>
+            </span>
+        </div>
+        <div class="dg-card">
+            <div class="dg-card-label"><span>浮球（关闭后）</span><span>40 × 40</span></div>
+            <span class="uf-ball" aria-label="更新 42%，点击展开">↓<i class="uf-ping"></i></span>
+        </div>
+        <div class="dg-card">
+            <div class="dg-card-label"><span>浮球（失败）</span><span>40 × 40</span></div>
+            <span class="uf-ball uf-ball--danger" aria-label="更新失败，点击查看">!<i class="uf-ping"></i></span>
+        </div>
+        <div class="dg-card">
+            <div class="dg-card-label"><span>徽标：有新版本</span><span>7px 点</span></div>
+            <span class="version-badge">v1.1.3<i class="uf-badge-dot"></i></span>
+        </div>
+        <div class="dg-card">
+            <div class="dg-card-label"><span>徽标：下载中</span><span>呼吸动画</span></div>
+            <span class="version-badge">v1.1.3<i class="uf-badge-dot uf-badge-dot--pulse"></i></span>
+        </div>
+        <div class="dg-card">
+            <div class="dg-card-label"><span>徽标：失败</span><span>红色点</span></div>
+            <span class="version-badge">v1.1.3<i class="uf-badge-dot uf-badge-dot--danger"></i></span>
+        </div>
+    </div>
+
+    <h3>6.3 与现有页面共存</h3>
+    <p class="dg-caption">模拟 1280×820 窗口：右上 toast、header 徽标与右下浮窗互不遮挡；底部预留滚动余量，浮窗落在预留空白里，内容区顶部输入框保持可编辑。</p>
+    <div class="dg-stage">
+        <div class="dg-stage-header">
+            <div class="dg-stage-brand"><span class="dg-stage-logo">D</span>DashVector-Manager</div>
+            <div class="dg-stage-right">
+                <span class="version-badge">v1.1.3<i class="uf-badge-dot uf-badge-dot--pulse"></i></span>
+                <span class="dg-gear">⚙</span>
+                <span class="dg-conn"><i></i>已连接</span>
+            </div>
+        </div>
+        <div class="dg-stage-tabs">
+            <span>概览</span><span class="on">文档浏览</span><span>向量搜索</span><span>向量可视化</span><span>管理</span>
+        </div>
+        <div class="dg-stage-body">
+            <div class="dg-panel">
+                <h5>过滤表达式</h5>
+                <div class="dg-fake-input">category = "news" AND score &gt; 0.8<span class="dg-caret"></span></div>
+            </div>
+            <div class="dg-panel" style="height:96px;">
+                <h5>文档列表（采样 100 条）</h5>
+                <div style="font-size:11.5px;color:var(--text-muted)">id_0001 · category=news · score=0.93</div>
+                <div style="font-size:11.5px;color:var(--text-muted)">id_0002 · category=blog · score=0.88</div>
+            </div>
+            <div class="dg-panel" style="height:64px;">
+                <h5>分页 / 操作区</h5>
+                <div style="font-size:11.5px;color:var(--text-muted)">上一页 · 下一页 · 导出选中</div>
+            </div>
+        </div>
+        <div class="dg-fake-toast">已复制查询参数（toast 位于右上 z-index:2000）</div>
+        <div class="uf" data-state="downloading" role="status" aria-live="polite">
+            <div class="uf-head">
+                <span class="uf-icon" aria-hidden="true">↓</span>
+                <div class="uf-text">
+                    <p class="uf-title">正在下载 v1.2.0</p>
+                    <p class="uf-sub">已下载 38.4 MB / 91.2 MB · 42%</p>
+                </div>
+                <button class="uf-ghost" aria-label="收起">–</button>
+                <button class="uf-ghost" aria-label="隐藏浮窗，下载继续">×</button>
+            </div>
+            <div class="uf-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42">
+                <div class="uf-bar" style="width:42%"></div>
+            </div>
+            <div class="uf-foot">
+                <span class="uf-hint">后台进行，可继续操作</span>
+                <button class="uf-link">详情</button>
+            </div>
+        </div>
+        <span class="dg-level">浮窗：right 24 / bottom 24 / 320 宽 / z-index 900</span>
+    </div>
+
+    <h3>6.4 窄屏（960–1024px）</h3>
+    <div class="dg-demo dg-narrow">
+        <div class="dg-card" style="width:100%">
+            <div class="dg-card-label"><span>≤1024 · 304 宽</span><span>按钮可换行</span></div>
+            <div class="uf" data-state="failed" role="status" aria-live="polite">
+                <div class="uf-head">
+                    <span class="uf-icon" aria-hidden="true">!</span>
+                    <div class="uf-text">
+                        <p class="uf-title">下载失败：网络超时</p>
+                        <p class="uf-sub">已自动重试 3 次仍未成功</p>
+                    </div>
+                    <button class="uf-ghost" aria-label="收起">–</button>
+                    <button class="uf-ghost" aria-label="关闭">×</button>
+                </div>
+                <div class="uf-actions">
+                    <button class="uf-btn uf-btn--primary">重试</button>
+                    <button class="uf-btn">手动下载</button>
+                    <button class="uf-link">展开详情</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <h3>6.5 尺寸与颜色标注</h3>
+    <table class="dg-table dg-table--wide">
+        <thead><tr><th>项</th><th>值</th><th>说明</th></tr></thead>
+        <tbody>
+            <tr><td>浮窗宽度</td><td>320px（≤1024 为 304px）</td><td><code>max-width: calc(100vw - 32px)</code> 兜底</td></tr>
+            <tr><td>内边距</td><td>12px 14px 11px</td><td>与 <code>.toast</code> 的 12/20 接近，比卡片略紧凑</td></tr>
+            <tr><td>圆角 / 阴影</td><td><code>var(--radius)</code> / <code>var(--shadow-lg)</code></td><td>与现有弹窗一致</td></tr>
+            <tr><td>图标块</td><td>24×24，圆角 6</td><td>颜色随状态：primary / success / warning / error / secondary</td></tr>
+            <tr><td>标题 / 副文案</td><td>13px/600 · 12px</td><td>副文案 <code>var(--text-muted)</code></td></tr>
+            <tr><td>行距 · 间距</td><td>gap 10px；进度条上距 10px；底栏上距 8px</td><td>整体高度：检查/已最新 74px，下载 96px，带按钮 118px</td></tr>
+            <tr><td>进度条</td><td>高 4px，圆角 2</td><td>比弹窗里的 8px 细一半，降低存在感</td></tr>
+            <tr><td>按钮</td><td>高 26px，字号 12，内边距 0 10</td><td>主按钮 <code>--primary</code>，次按钮描边 <code>--border</code></td></tr>
+            <tr><td>关闭 / 收起热区</td><td>22×22</td><td>视觉 14px 字形，热区满足最小可点</td></tr>
+            <tr><td>收起胶囊 / 浮球</td><td>40 高 / 40×40</td><td>与 header 的 32px 徽标形成清晰的主次</td></tr>
+            <tr><td>状态色</td><td>primary <code>#FF6A00</code>、secondary <code>#1677ff</code>、success <code>#16a34a</code>、warning <code>#d97706</code>、error <code>#dc2626</code></td><td>全部走现有变量，暗色主题自动切换</td></tr>
+        </tbody>
+    </table>
+
+    <h2><span class="dg-num">07</span>状态流转</h2>
+
+<pre class="dg-flow">                        ┌──────────────┐
+   启动 2s / 手动检查 ──▶│  checking    │  浮窗 800ms 后才出现
+                        └──────┬───────┘
+             ┌─────────────────┼──────────────────┬──────────────────┐
+             ▼                 ▼                  ▼                  ▼
+       ┌──────────┐     ┌─────────────┐    ┌──────────────┐   ┌──────────────┐
+       │ uptodate │     │  available  │    │ manual       │   │ check_failed │
+       │ 4s 后消失│     │ 有新版本    │    │ mac/只读/源码│   │ 仅手动检查时 │
+       └──────────┘     └──┬───────┬──┘    └──────┬───────┘   └──────┬───────┘
+                           │       │              │                  │
+              立即更新 ────┘       │ 稍后 24h     │ 前往下载         │ 重试
+                           ▼       │ 忽略此版本   ▼                  ▼
+                    ┌─────────────┐│      ┌──────────────┐    (回到 checking)
+                    │ downloading ││      │ 浮球 + 橙点  │
+                    └──┬───┬───┬──┘│      └──────────────┘
+         进度回落 ──────┘   │   └──── 关闭应用窗口 ──▶ 进程退出，.part/.new 下次启动清理
+                           │  progress ≥ 100
+                           ▼
+                    ┌─────────────┐
+                    │  verifying  │  推断态：downloading && progress ≥ 100
+                    └──────┬──────┘
+                           │ 校验通过（status = downloaded）
+                           ▼
+                    ┌─────────────┐   关闭/收起   ┌──────────────┐
+                    │    ready    │──────────────▶│ 浮球 + 橙点  │
+                    └──────┬──────┘◀──── 点击 ────└──────────────┘
+                           │ 立即重启更新
+                           ▼
+                    ┌─────────────┐
+                    │  applying   │──▶ 1s 后旧进程退出、新进程启动（窗口关闭）
+                    └─────────────┘
+
+    任意下载态失败 ──▶ ┌──────────┐  重试 ──▶ downloading（进度从 0 开始，UI 不倒退）
+                       │  failed  │  手动下载 ──▶ /api/open_url
+                       └──────────┘  收起 ──▶ 浮球 + 红点</pre>
+
+    <p>推导规则（前端，不改后端状态机）：</p>
+    <table class="dg-table">
+        <thead><tr><th>后端</th><th>UI 状态</th></tr></thead>
+        <tbody>
+            <tr><td><code>status=downloading, 0 ≤ progress &lt; 100</code></td><td>downloading（progress 回落时 → retrying）</td></tr>
+            <tr><td><code>status=downloading, progress ≥ 100</code></td><td>verifying</td></tr>
+            <tr><td><code>status=downloaded</code></td><td>ready</td></tr>
+            <tr><td><code>status=applying</code></td><td>applying</td></tr>
+            <tr><td><code>status=error</code></td><td>failed，按 <code>error</code> 文本匹配 4 类</td></tr>
+            <tr><td><code>status=idle</code></td><td>不显示（或回到 available）</td></tr>
+        </tbody>
+    </table>
+
+    <h2><span class="dg-num">08</span>实现映射与接口差异</h2>
+
+    <h3>前端改动范围（下一轮实现时）</h3>
+    <ul>
+        <li><code>promptUpdateFlow</code> 不再调用 <code>showConfirm</code>，改为「写入全局更新状态 → 渲染浮窗」；「忽略该版本」逻辑原样保留。</li>
+        <li><code>performAutoUpdate</code> 拆成「启动下载」+「全局轮询（页面初始化注册一次）」+「渲染函数」三段；轮询不随 tab 切换销毁。</li>
+        <li><code>#update-modal</code> 与 <code>.update-progress-*</code> 从使用中移除（DOM 可以留着，不影响），避免两套进度 UI 并存。</li>
+        <li>新增浮窗容器挂在 <code>#app</code> 之外的 body 末尾（和 toast 同级），避免被 <code>.main-layout</code> 的 <code>overflow:hidden</code> 裁掉。</li>
+        <li>样式全部加 <code>uf-</code> 前缀、复用现有变量，不新增依赖、不引入图表库或构建工具。</li>
+    </ul>
+
+    <h3>需要后端补齐的字段（当前拿不到，影响验收）</h3>
+    <table class="dg-table dg-table--wide">
+        <thead><tr><th>接口</th><th>现状</th><th>建议新增</th><th>用途</th></tr></thead>
+        <tbody>
+            <tr>
+                <td><code>/api/check_update</code></td>
+                <td>只有 <code>can_auto_update: bool</code></td>
+                <td><code>auto_update_reason: 'ok' | 'not_windows' | 'not_frozen' | 'readonly_dir'</code></td>
+                <td>区分「macOS 不支持」「源码运行」「安装目录只读」三种文案；否则只能统一说「需手动下载」</td>
+            </tr>
+            <tr>
+                <td><code>/api/check_update</code></td>
+                <td>无包大小</td>
+                <td><code>asset_size</code>（字节，取 Release 资产 <code>size</code>）</td>
+                <td>「发现新版本」里的 91.2 MB，以及未开始下载时的体量预期</td>
+            </tr>
+            <tr>
+                <td><code>/api/download_progress</code></td>
+                <td><code>status / progress / error</code>，<code>size</code> 只在完成时写入</td>
+                <td><code>downloaded_bytes</code>、<code>total_bytes</code>、<code>version</code></td>
+                <td>「已下载 38.4 MB / 91.2 MB」是产品明确要求的；当前只有百分比，<code>progress = -1</code> 时连百分比都没有</td>
+            </tr>
+        </tbody>
+    </table>
+    <div class="dg-note">
+        在不改后端的前提下也能上线：只显示百分比（未知总量时显示不确定条纹）、三种「不支持自动更新」合并为一句话。
+        但「已下载大小」和「macOS 专属文案」必须补字段才能达标，建议同批完成。
+    </div>
+
+    <h3>验收要点</h3>
+    <ul>
+        <li>启动后自动检查有新版本，浮窗出现，<strong>不影响</strong>用户在文档页输入过滤表达式（焦点不丢）。</li>
+        <li>下载中依次切 5 个 tab、切换集合、打开设置再关闭，进度不中断、百分比不回退。</li>
+        <li>断网后浮窗进入「网络波动，正在重试」；彻底失败后出现「重试 / 手动下载」，错误详情可展开、可滚动。</li>
+        <li>隐藏浮窗后，徽标出现橙点；点徽标浮窗还原；刷新页面（或下次启动）状态与后端一致。</li>
+        <li>窗口缩到 960px 宽，浮窗不超出边界、按钮不溢出、不遮住内容区输入框。</li>
+        <li>暗色主题下浮窗边框、文字、进度条对比度正常。</li>
+    </ul>
+
+    <h2><span class="dg-num">09</span>非目标</h2>
+    <ul>
+        <li>不做「取消下载」：后端无取消语义，强加会带线程终止与半截文件一致性问题。</li>
+        <li>不做「下次启动继续安装」：当前启动会清理 <code>.new</code>，要做需要改成持久化下载缓存 + 状态落盘，超出本轮交互设计范围。</li>
+        <li>不做静默自动安装：<code>ready</code> 必须由用户点「立即重启更新」。</li>
+        <li>不改端口、不改现有 API 返回结构（只做字段新增）、不动全局单连接模型。</li>
+        <li>不引入任何新框架、图表库或构建工具。</li>
+    </ul>
+
+    <hr>
+    <p class="dg-meta">本文件仅为设计说明与静态原型，未修改 <code>app.py</code>、<code>templates/index.html</code> 或任何现有仓库文件。</p>
+
+</div>
+</body>
+</html>
