@@ -1058,6 +1058,7 @@ const state = {
     editingEmbedding: null,   // 正在编辑的原模型名（null 表示添加模式）
     endpoint: null,
     collections: [],
+    pendingCollectionDeletes: new Set(), // 已确认删除、但服务端列表可能尚未同步的集合名
     collectionFilter: '',
     collectionsExpanded: true,   // 活跃连接的 Collections 子树是否展开
     selectedCollection: null,
@@ -1519,6 +1520,7 @@ async function connectSaved(idx) {
         state.connected = true;
         state.activeConnection = name;
         state.endpoint = data.endpoint;
+        state.pendingCollectionDeletes.clear();
         state.collections = data.collections || [];
         state.selectedCollection = null;
         state.collectionInfo = null;
@@ -1559,6 +1561,7 @@ async function deleteSavedConnection(idx) {
             state.connected = false;
             state.activeConnection = null;
             state.endpoint = null;
+            state.pendingCollectionDeletes.clear();
             state.collections = [];
             state.selectedCollection = null;
             state.collectionInfo = null;
@@ -1648,6 +1651,7 @@ async function saveConnection() {
             state.connected = false;
             state.activeConnection = null;
             state.endpoint = null;
+            state.pendingCollectionDeletes.clear();
             state.collections = [];
             state.selectedCollection = null;
             state.collectionInfo = null;
@@ -1914,7 +1918,13 @@ function showEmptyState() {
 async function loadCollections() {
     try {
         const data = await apiCall('GET', '/api/collections');
-        state.collections = data.collections || [];
+        const names = data.collections || [];
+        // DashVector 删除是异步的：删除成功后立即 list 仍可能返回该集合。
+        // 对本地已确认删除、服务端尚未同步消失的名字做临时遮蔽，直到列表真正不再返回它。
+        for (const name of Array.from(state.pendingCollectionDeletes)) {
+            if (!names.includes(name)) state.pendingCollectionDeletes.delete(name);
+        }
+        state.collections = names.filter(name => !state.pendingCollectionDeletes.has(name));
         renderSidebar();
     } catch (e) {
         showToast('加载集合列表失败: ' + e.message, 'error');
@@ -2002,21 +2012,36 @@ function selectFirstCollection() {
     }
 }
 
+// 清空与当前集合绑定的全部页面状态（文档、过滤、采样、导入、勾选等）
+function resetCollectionScopedState() {
+    state.collectionInfo = null;
+    state.collectionStats = null;
+    // 画像与采样上下文
+    state.profile = null;
+    state.profileSampleMeta = null;
+    state.pendingDocFocus = null;
+    // 文档页
+    state.documents = [];
+    state.documentSampleMeta = null;
+    state.documentsFilter = '';
+    state.filterBuilders = {};
+    state.filterFieldOptions = {};
+    state.docSelection = new Set();
+    // 搜索与可视化
+    state.searchResults = [];
+    state.searchSampleMeta = null;
+    state.lastSearchRequest = null;
+    state.pendingSimilar = null;
+    state.visualizeSampleMeta = null;
+    // 导入与备份
+    resetImportState();
+    state.importTarget = null;
+    state.backups = [];
+}
+
 async function selectCollection(name) {
     if (state.selectedCollection !== name) {
-        // 切换集合后清理上一个集合的过滤条件与字段候选
-        state.documentsFilter = '';
-        state.filterBuilders = {};
-        state.filterFieldOptions = {};
-        // 导入会话与勾选状态都属于具体集合，切集合时一并重置
-        resetImportState();
-        state.importTarget = null;
-        state.docSelection = new Set();
-        state.backups = [];
-        // 画像与采样上下文都属于具体集合
-        state.profile = null;
-        state.profileSampleMeta = null;
-        state.pendingDocFocus = null;
+        resetCollectionScopedState();
     }
     state.selectedCollection = name;
     renderCollectionItems();
@@ -2057,9 +2082,21 @@ function switchTab(tabName) {
     renderTab();
 }
 
+function renderNoCollectionsState() {
+    document.getElementById('tab-content').innerHTML = `
+        <div class="empty-state">
+            <div class="empty-state-icon">📦</div>
+            <div class="empty-state-title">暂无集合</div>
+            <div class="empty-state-desc">当前连接下还没有任何集合，请到「管理」页创建新集合</div>
+        </div>`;
+}
+
 function renderTab() {
     if (!state.connected) { showEmptyState(); return; }
     if (!state.selectedCollection) {
+        // 管理页不依赖选中集合：没有集合时仍可进入创建集合
+        if (state.currentTab === 'manage') { renderManage(); return; }
+        if (state.collections.length === 0) { renderNoCollectionsState(); return; }
         document.getElementById('tab-content').innerHTML = `
             <div class="empty-state">
                 <div class="empty-state-icon">📦</div>
@@ -4558,19 +4595,25 @@ function renderManage() {
             <div class="card" style="grid-column: 1 / -1">
                 <div class="card-header"><span class="card-title">全部集合 (${state.collections.length})</span></div>
                 <div class="card-body">
-                    <div class="table-wrap">
-                        <table class="data-table">
-                            <thead><tr><th>#</th><th>集合名称</th><th>操作</th></tr></thead>
-                            <tbody>
-                                ${state.collections.map((c, i) => `
-                                    <tr>
-                                        <td>${i + 1}</td>
-                                        <td><strong>${escapeHtml(c)}</strong></td>
-                                        <td><button class="btn btn-danger btn-sm" onclick="deleteCollectionByName('${escapeHtml(c)}')">删除</button></td>
-                                    </tr>`).join('')}
-                            </tbody>
-                        </table>
-                    </div>
+                    ${state.collections.length === 0 ? `
+                        <div class="empty-state" style="padding:32px 16px">
+                            <div class="empty-state-icon">📦</div>
+                            <div class="empty-state-title">暂无集合</div>
+                            <div class="empty-state-desc">当前连接下还没有任何集合，请在上方「创建新集合」中创建</div>
+                        </div>` : `
+                        <div class="table-wrap">
+                            <table class="data-table">
+                                <thead><tr><th>#</th><th>集合名称</th><th>操作</th></tr></thead>
+                                <tbody>
+                                    ${state.collections.map((c, i) => `
+                                        <tr>
+                                            <td>${i + 1}</td>
+                                            <td><strong>${escapeHtml(c)}</strong></td>
+                                            <td><button class="btn btn-danger btn-sm" onclick="deleteCollectionByName('${escapeHtml(c)}')">删除</button></td>
+                                        </tr>`).join('')}
+                                </tbody>
+                            </table>
+                        </div>`}
                 </div>
             </div>
         </div>
@@ -4624,6 +4667,8 @@ async function createCollection() {
     try {
         await apiCall('POST', '/api/collections', { name, dimension: dim, metric, dtype });
         showToast(`集合 ${name} 创建成功`, 'success');
+        // 同名集合重建时，旧删除的待同步记录不应继续遮蔽它
+        state.pendingCollectionDeletes.delete(name);
         await loadCollections();
         renderManage();
     } catch (e) { showToast('创建失败: ' + e.message, 'error'); }
@@ -4641,11 +4686,35 @@ async function deleteCollectionByName(name) {
     try {
         await apiCall('DELETE', `/api/collections/${encodeURIComponent(name)}`);
         showToast(`集合 ${name} 已删除`, 'success');
-        if (state.selectedCollection === name) state.selectedCollection = null;
+        // 删除成功后服务端列表可能短暂仍返回该集合（异步删除），
+        // 先记为待同步删除，由 loadCollections 过滤，直到列表确认它真的消失。
+        state.pendingCollectionDeletes.add(name);
+        // 即使随后的列表刷新失败，也先按删除成功的结果移除本地项，避免残留
+        state.collections = state.collections.filter(c => c !== name);
+        renderSidebar();
+        const deletedSelected = state.selectedCollection === name;
+        if (deletedSelected) {
+            resetCollectionScopedState();
+            state.selectedCollection = null;
+        } else if (state.importTarget === name) {
+            // 非当前集合也可能是导入目标，旧会话与选择一并失效
+            resetImportState();
+            state.importTarget = null;
+        }
         await loadCollections();
-        if (state.currentTab === 'manage') renderManage();
-        else renderTab();
-    } catch (e) { showToast('删除失败: ' + e.message, 'error'); }
+        if (deletedSelected) {
+            // 不留在已删除的集合上：优先切到剩余的第一个集合并正常加载
+            if (state.collections.length > 0) await selectCollection(state.collections[0]);
+            else renderTab();
+        } else if (state.currentTab === 'manage') {
+            renderManage();
+        } else {
+            renderTab();
+        }
+    } catch (e) {
+        // 删除失败：保留原列表与当前选择，不做任何本地移除
+        showToast('删除失败: ' + e.message, 'error');
+    }
     finally { hideLoading(); }
 }
 
