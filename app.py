@@ -1145,6 +1145,75 @@ def extract_dimension(info, default=128):
     return default
 
 
+def extract_collection_metric(info):
+    """
+    从集合详情（dict 或 protobuf CollectionInfo）提取距离度量。
+    缺失或无法识别时返回 None，由 describe_metric_semantics 给出兜底文案。
+    """
+    if info is None:
+        return None
+    raw = getattr(info, 'metric', None)
+    if raw is None and isinstance(info, dict):
+        raw = info.get('metric')
+        if raw is None:
+            raw = info.get('distance_metric')
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        return text or None
+    name = getattr(raw, 'name', None)
+    if isinstance(name, str) and name.strip():
+        return name.strip().lower()
+    text = str(raw).strip().lower()
+    return text or None
+
+
+# 距离度量 → 前端展示契约：标签、优劣方向、分数是否天然落在 0~1。
+# 只在这里定义一次，前端不再按 metric 猜语义。
+METRIC_SEMANTICS = {
+    'cosine': {
+        'label': '相似度',
+        'higher_is_better': True,
+        'percent_0_1': True,
+    },
+    'euclidean': {
+        'label': '欧氏距离',
+        'higher_is_better': False,
+        'percent_0_1': False,
+    },
+    'dotproduct': {
+        'label': '内积得分',
+        'higher_is_better': True,
+        'percent_0_1': False,
+    },
+}
+METRIC_ALIASES = {
+    'dot_product': 'dotproduct',
+    'dot-product': 'dotproduct',
+    'l2': 'euclidean',
+}
+
+
+def describe_metric_semantics(metric):
+    """
+    返回某个 metric 下分数的展示语义。
+
+    percent_0_1 为 False 时，分数必须按原值展示：
+    不能乘 100、不能假设 0~1 上限，也不能反向换算成"相似度"。
+    """
+    key = metric.strip().lower() if isinstance(metric, str) else ''
+    key = METRIC_ALIASES.get(key, key)
+    semantics = METRIC_SEMANTICS.get(key)
+    if semantics:
+        return dict(semantics)
+    return {
+        'label': key or '未知度量',
+        'higher_is_better': None,
+        'percent_0_1': False,
+    }
+
+
 # ============================================================
 #  过滤表达式构造（DashVector filter 语法）
 # ============================================================
@@ -1854,6 +1923,11 @@ def describe_collection(name):
         return jsonify({'error': str(e)}), 500
 
 
+# 创建集合时允许的 dtype：前端选项与这里的键保持一致，
+# 键之外的值一律 400，不再静默降级成 float。
+COLLECTION_DTYPE_MAP = {'Float': float, 'Integer': int, 'Float32': float}
+
+
 @app.route('/api/collections', methods=['POST'])
 def create_collection():
     """创建新集合"""
@@ -1869,17 +1943,23 @@ def create_collection():
     if not name or not dimension:
         return jsonify({'error': '集合名称和维度不能为空'}), 400
 
-    try:
-        kwargs = {
-            'name': name,
-            'dimension': int(dimension),
-            'metric': metric
-        }
-        # 可选参数: dtype 字符串转 Python 类型
-        if data.get('dtype'):
-            dtype_map = {'Float': float, 'Integer': int, 'Float32': float}
-            kwargs['dtype'] = dtype_map.get(data['dtype'], float)
+    # dtype 只接受明确支持的值：未知值返回 400，不再静默回落到 float，
+    # 避免用户以为建了某种类型、实际却是另一种。
+    raw_dtype = data.get('dtype')
+    kwargs = {
+        'name': name,
+        'dimension': int(dimension),
+        'metric': metric
+    }
+    if raw_dtype is not None and raw_dtype != '':
+        if not isinstance(raw_dtype, str) or raw_dtype not in COLLECTION_DTYPE_MAP:
+            supported = ', '.join(COLLECTION_DTYPE_MAP)
+            return jsonify({
+                'error': f'不支持的 dtype: {raw_dtype}；支持的值：{supported}'
+            }), 400
+        kwargs['dtype'] = COLLECTION_DTYPE_MAP[raw_dtype]
 
+    try:
         resp = client.create(**kwargs)
         ok, output = format_response(resp)
         if ok:
@@ -2154,17 +2234,55 @@ def build_export_bundle(docs, meta, include_vector=False, fmt='jsonl',
     return buffer, filename, manifest
 
 
+def build_sample_context(collection, topk, filter_cond=None, seed=None, method=None):
+    """
+    统一采样上下文：collection + topk + filter + seed 的稳定摘要。
+
+    context_key 只用于展示与判断"画像和文档视图是否同一批数据"，
+    不落盘、不缓存。method 只是说明取数方式，不参与摘要计算，
+    因此同一批采样无论从 /docs 还是 /profile 拿，key 都一致。
+    """
+    collection_name = None if collection is None else str(collection)
+    try:
+        topk_value = int(topk)
+    except (TypeError, ValueError):
+        topk_value = topk
+    filter_value = None
+    if isinstance(filter_cond, str):
+        filter_value = filter_cond.strip() or None
+    elif filter_cond:
+        filter_value = filter_cond
+    seed_value = None
+    if seed is not None and not isinstance(seed, bool):
+        try:
+            seed_value = int(seed)
+        except (TypeError, ValueError):
+            seed_value = None
+
+    material = json.dumps(
+        [collection_name, topk_value, filter_value, seed_value],
+        ensure_ascii=False,
+        separators=(',', ':'),
+    )
+    context_key = hashlib.sha256(material.encode('utf-8')).hexdigest()[:16]
+    return {
+        'collection': collection_name,
+        'topk': topk_value,
+        'filter': filter_value,
+        'seed': seed_value,
+        'method': method,
+        'context_key': context_key,
+    }
+
+
 def build_sample_meta(collection_name, topk, filter_cond=None,
                       sampled=True, method='random_vector_topk', seed=None):
     """三条取数路径共用的采样元信息，字段固定，前端只解析这一套。"""
-    return {
-        'collection': collection_name,
-        'topk': topk,
-        'seed': seed,
-        'filter': filter_cond or None,
-        'sampled': sampled,
-        'method': method,
-    }
+    payload = build_sample_context(
+        collection_name, topk, filter_cond, seed, method=method
+    )
+    payload['sampled'] = sampled
+    return payload
 
 
 def get_collection_total_docs(collection):
@@ -2200,13 +2318,14 @@ def get_collection_total_docs(collection):
 
 def classify_docs_empty_reason(collection, filter_cond, doc_count):
     """
-    区分文档页的三种空结果：
+    区分文档页的空结果：
     - filter_no_match：有过滤条件但无匹配
     - collection_empty：无过滤且集合内没有任何文档
     - sample_no_hit：无过滤、集合非空，但本次随机采样未命中
+    - unknown：无过滤、本次采样为空，且读不到集合总数（不知道集合是否为空）
 
-    有过滤条件时优先归因为过滤无匹配；无过滤且读不到总数时，
-    按“集合为空”兜底（无过滤都查不到任何文档，实际等同空集合）。
+    有过滤条件时优先归因为过滤无匹配；读不到总数时不再兜底成
+    “集合为空”，因为那会把“不知道”说成“空集合”。
     """
     if doc_count > 0:
         return None
@@ -2217,7 +2336,7 @@ def classify_docs_empty_reason(collection, filter_cond, doc_count):
         return 'collection_empty'
     if total and total > 0:
         return 'sample_no_hit'
-    return 'collection_empty'
+    return 'unknown'
 
 
 # ============================================================
@@ -4435,7 +4554,7 @@ def export_docs(name):
 
 @app.route('/api/collections/<name>/query', methods=['POST'])
 def query_collection(name):
-    """向量搜索 — 按 vector 或 id 检索"""
+    """向量搜索 — 按 vector 或 id 检索（精确 TopK，不使用随机采样）"""
     client, err = require_client()
     if err:
         return err
@@ -4449,12 +4568,8 @@ def query_collection(name):
         filter_cond = filter_cond.strip()
     include_vector = data.get('include_vector', True)
 
-    # seed 仅用于回显与"重放本次查询"的复现参数；精确检索不使用随机采样。
-    # 不传时同样由服务端补一个，保证响应永远带可复制的 seed。
-    seed, seed_err = parse_sample_seed(data.get('seed'))
-    if seed_err:
-        return jsonify({'error': seed_err}), 400
-
+    # 精确检索没有采样，也不接受 seed 参与复现：
+    # 请求里传了也忽略，响应固定 seed=None / sampled=False / method='exact_query'。
     if not vector and not doc_id:
         return jsonify({'error': '请提供 vector 或 id 参数'}), 400
 
@@ -4464,6 +4579,13 @@ def query_collection(name):
             return jsonify({'error': filter_err}), 400
 
     try:
+        info_resp = client.describe(name)
+        ok, info = format_response(info_resp)
+        if not ok:
+            return jsonify({'error': info}), 400
+        metric = extract_collection_metric(info)
+        semantics = describe_metric_semantics(metric)
+
         collection = client.get(name)
 
         topk_value = int(topk)
@@ -4487,9 +4609,13 @@ def query_collection(name):
             result_list = results if isinstance(results, list) else []
             payload = build_sample_meta(
                 name, topk_value, filter_cond,
-                sampled=False, method='exact_query', seed=seed
+                sampled=False, method='exact_query', seed=None
             )
-            payload['results'] = result_list
+            payload.update({
+                'results': result_list,
+                'metric': metric,
+                'score_semantics': semantics,
+            })
             return safe_jsonify(payload)
         else:
             return jsonify({'error': results}), 400
@@ -4504,7 +4630,7 @@ def query_collection(name):
 
 @app.route('/api/collections/<name>/visualize')
 def visualize_vectors(name):
-    """获取向量 2D PCA 投影用于可视化"""
+    """获取向量 2D PCA 投影用于可视化（与 /docs 共用采样上下文）"""
     if not NUMPY_AVAILABLE:
         return jsonify({'error': 'numpy 未安装，无法进行 PCA 降维'}), 500
 
@@ -4514,6 +4640,11 @@ def visualize_vectors(name):
 
     # 与文档列表共用 SAMPLE_TOPK_LIMIT / clamp_sample_topk 规则
     topk = clamp_sample_topk(request.args.get('topk', 200, type=int), default=200, minimum=2)
+    filter_cond = (request.args.get('filter') or '').strip()
+    if filter_cond:
+        filter_err = validate_filter_expression(filter_cond)
+        if filter_err:
+            return jsonify({'error': filter_err}), 400
 
     seed, seed_err = parse_sample_seed(request.args.get('seed'))
     if seed_err:
@@ -4532,7 +4663,10 @@ def visualize_vectors(name):
         # 查询文档（含向量）：中心向量由 seed 确定性生成
         collection = client.get(name)
         random_vector = build_sample_vector(dimension, seed)
-        resp = collection.query(vector=random_vector, topk=topk, include_vector=True)
+        query_kwargs = {'topk': topk, 'include_vector': True}
+        if filter_cond:
+            query_kwargs['filter'] = filter_cond
+        resp = collection.query(vector=random_vector, **query_kwargs)
         ok, results = format_response(resp)
         if not ok:
             return jsonify({'error': results}), 400
@@ -4550,8 +4684,36 @@ def visualize_vectors(name):
                 labels.append(doc.get('id', ''))
                 fields_list.append(doc.get('fields', {}))
 
+        payload = build_sample_meta(
+            name, topk, filter_cond,
+            sampled=True, method='random_vector_topk', seed=seed
+        )
+
+        # 空态也是一次成功的采样结果：返回 200 + 结构化 empty_reason，
+        # 让前端展示可重放的空态，而不是"可视化失败"。
+        if not docs:
+            payload.update({
+                'points': [],
+                'explained_variance': [0.0, 0.0],
+                'total_docs': 0,
+                'sample_count': 0,
+                'vector_count': 0,
+                'dimension': dimension,
+                'empty_reason': classify_docs_empty_reason(collection, filter_cond, 0),
+            })
+            return safe_jsonify(payload)
+
         if len(vectors) < 2:
-            return jsonify({'error': f'向量数量不足（{len(vectors)}），至少需要 2 个'}), 400
+            payload.update({
+                'points': [],
+                'explained_variance': [0.0, 0.0],
+                'total_docs': len(vectors),
+                'sample_count': len(docs),
+                'vector_count': len(vectors),
+                'dimension': dimension,
+                'empty_reason': 'insufficient_vectors',
+            })
+            return safe_jsonify(payload)
 
         # PCA 降维至 2D：对 n×d 样本矩阵直接做 SVD，
         # 避免 d×d 协方差矩阵与 O(d^3) 特征分解（d 可达 1536/3072）
@@ -4585,15 +4747,14 @@ def visualize_vectors(name):
                 'fields': fields_list[i]
             })
 
-        payload = build_sample_meta(
-            name, topk, None,
-            sampled=True, method='random_vector_topk', seed=seed
-        )
         payload.update({
             'points': points,
             'explained_variance': explained_var,
             'total_docs': len(vectors),
-            'dimension': dimension
+            'sample_count': len(docs),
+            'vector_count': len(vectors),
+            'dimension': dimension,
+            'empty_reason': None,
         })
         return safe_jsonify(payload)
     except Exception as e:

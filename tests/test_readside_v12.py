@@ -155,7 +155,7 @@ def test_visualize_without_seed_fills_seed(client, connect):
     assert app_module.SEED_MIN <= data['seed'] <= app_module.SEED_MAX
 
 
-def test_query_without_seed_fills_seed_and_keeps_exact_semantics(client, connect):
+def test_query_without_seed_keeps_exact_semantics(client, connect):
     fake = connect(make_docs(2), dimension=4)
 
     data = client.post(
@@ -163,14 +163,15 @@ def test_query_without_seed_fills_seed_and_keeps_exact_semantics(client, connect
         json={'vector': [0.1, 0.2, 0.3, 0.4], 'topk': 2},
     ).get_json()
 
-    assert isinstance(data['seed'], int)
+    # 精确检索没有采样，也没有可复现的 seed
+    assert data['seed'] is None
     assert data['sampled'] is False
     assert data['method'] == 'exact_query'
     # 精确检索：传入什么向量就用什么向量，不受 seed 影响
     assert fake.collection.query_calls[0]['vector'] == [0.1, 0.2, 0.3, 0.4]
 
 
-def test_query_echoes_explicit_seed(client, connect):
+def test_query_ignores_explicit_seed(client, connect):
     connect(make_docs(2), dimension=4)
 
     data = client.post(
@@ -178,7 +179,7 @@ def test_query_echoes_explicit_seed(client, connect):
         json={'id': 'doc-0', 'topk': 3, 'seed': 99},
     ).get_json()
 
-    assert data['seed'] == 99
+    assert data['seed'] is None
     assert data['sampled'] is False
     assert data['method'] == 'exact_query'
 
@@ -205,7 +206,7 @@ def test_visualize_rejects_invalid_seed(client, connect, raw_seed):
 
 
 @pytest.mark.parametrize('raw_seed', ['abc', -1, 4294967296, 1.5, True])
-def test_query_rejects_invalid_seed(client, connect, raw_seed):
+def test_query_ignores_invalid_seed(client, connect, raw_seed):
     connect(make_docs(2), dimension=4)
 
     resp = client.post(
@@ -213,7 +214,8 @@ def test_query_rejects_invalid_seed(client, connect, raw_seed):
         json={'vector': [0.1, 0.2, 0.3, 0.4], 'seed': raw_seed},
     )
 
-    assert resp.status_code == 400
+    assert resp.status_code == 200
+    assert resp.get_json()['seed'] is None
 
 
 @pytest.mark.parametrize('raw_seed', ['0', '4294967295', ''])

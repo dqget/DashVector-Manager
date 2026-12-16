@@ -1071,6 +1071,9 @@ const state = {
     documents: [],
     documentDimension: 128,
     documentSampleMeta: null,   // /docs 返回的统一采样元信息
+    documentsSource: 'sample', // sample = 随机采样视图；by_ids = 按 ID 取回视图
+    documentsFetchMeta: null,  // 按 ID 取回的元信息（不覆盖采样上下文）
+    documentsNotFound: [],     // 按 ID 取回时明确未命中的 ID
     documentsFilter: '',      // 文档浏览页已应用的过滤表达式
     filterBuilders: {},       // 过滤构造器状态（docs / search）
     filterFieldOptions: {},   // 各构造器的字段名候选
@@ -1454,11 +1457,62 @@ function formatVector(vec, maxShow = 8) {
 }
 
 function scoreColor(score) {
-    // 亮/暗主题各用一组对比度合适的颜色
+    // 亮/暗主题各用一组对比度合适的颜色（仅 cosine 相似度使用阈值着色）
     const dark = document.documentElement.dataset.theme === 'dark';
     if (score >= 0.8) return dark ? '#4ade80' : '#16a34a';
     if (score >= 0.5) return dark ? '#fbbf24' : '#d97706';
     return dark ? '#f87171' : '#dc2626';
+}
+
+const DEFAULT_SCORE_SEMANTICS = {
+    label: '相似度',
+    higher_is_better: true,
+    percent_0_1: true
+};
+
+function scoreSemantics(meta) {
+    const semantics = meta && meta.score_semantics;
+    if (!semantics || typeof semantics !== 'object') return DEFAULT_SCORE_SEMANTICS;
+    return {
+        label: semantics.label || DEFAULT_SCORE_SEMANTICS.label,
+        higher_is_better: semantics.higher_is_better,
+        percent_0_1: !!semantics.percent_0_1
+    };
+}
+
+function formatScoreValue(score, semantics) {
+    const number = Number(score);
+    if (!Number.isFinite(number)) return '-';
+    if (semantics && semantics.percent_0_1) {
+        return `${(number * 100).toFixed(1)}%`;
+    }
+    // 非 cosine：按原值展示，不乘 100，也不做 0~1 假设
+    return String(score);
+}
+
+function rankColor(index, total) {
+    // 非 cosine 分数没有统一阈值，颜色只表示结果排名（靠前更绿）
+    const ratio = total <= 1 ? 0 : index / (total - 1);
+    const hue = 145 - 145 * Math.max(0, Math.min(1, ratio));
+    return `hsl(${hue.toFixed(0)}, 65%, 45%)`;
+}
+
+function renderScoreCell(score, semantics, index, total) {
+    const number = Number(score);
+    if (!Number.isFinite(number)) {
+        return '<span class="form-hint" style="margin:0">-</span>';
+    }
+    if (semantics && semantics.percent_0_1) {
+        const pct = Math.max(0, Math.min(100, number * 100));
+        return `<div class="score-bar">
+            <div class="score-bar-track">
+                <div class="score-bar-fill" style="width:${pct.toFixed(1)}%;background:${scoreColor(number)}"></div>
+            </div>
+            <span style="font-size:12px;min-width:48px">${(number * 100).toFixed(1)}%</span>
+        </div>`;
+    }
+    // 非 cosine：只展示原值，不画 0~100% 进度条，颜色按排名
+    return `<span style="font-weight:600;color:${rankColor(index, total)}">${escapeHtml(formatScoreValue(score, semantics))}</span>`;
 }
 
 // ================================================================
@@ -2023,6 +2077,9 @@ function resetCollectionScopedState() {
     // 文档页
     state.documents = [];
     state.documentSampleMeta = null;
+    state.documentsSource = 'sample';
+    state.documentsFetchMeta = null;
+    state.documentsNotFound = [];
     state.documentsFilter = '';
     state.filterBuilders = {};
     state.filterFieldOptions = {};
@@ -2049,10 +2106,14 @@ async function selectCollection(name) {
 
     try {
         // 并行获取集合详情、统计与采样画像（画像失败不阻塞概览）
+        const profileParams = buildProfileParams({
+            topk: 100,
+            filter: (state.documentsFilter || '').trim()
+        });
         const [infoData, statsData, profileData] = await Promise.all([
             apiCall('GET', `/api/collections/${encodeURIComponent(name)}`),
             apiCall('GET', `/api/collections/${encodeURIComponent(name)}/stats`),
-            apiCall('GET', `/api/collections/${encodeURIComponent(name)}/profile?topk=100`).catch(() => null)
+            apiCall('GET', `/api/collections/${encodeURIComponent(name)}/profile?${profileParams.toString()}`).catch(() => null)
         ]);
         state.collectionInfo = infoData.info;
         state.collectionStats = statsData.stats;
@@ -2242,17 +2303,34 @@ function profileSamplingBanner(profile) {
     const parts = [`TopK ${profile.topk}`, '方式：随机采样（random_vector_topk）'];
     if (profile.filter) parts.push(`过滤：${profile.filter}`);
     if (profile.seed !== null && profile.seed !== undefined) parts.push(`seed ${profile.seed}`);
+    const docMeta = state.documentSampleMeta;
+    const sameContext = !!(docMeta && profile.context_key && docMeta.context_key
+        && profile.context_key === docMeta.context_key);
+    const staleContext = !!(docMeta && profile.context_key && docMeta.context_key
+        && profile.context_key !== docMeta.context_key);
     const unavailable = !profile.available;
+    let contextLine;
+    if (unavailable) {
+        contextLine = escapeHtml(profileUnavailableText(profile));
+    } else if (staleContext) {
+        contextLine = `画像基于旧采样（seed ${profile.seed ?? '未知'}），当前文档视图是 seed ${docMeta.seed ?? '未知'}。`;
+    } else if (sameContext) {
+        contextLine = '画像与文档页共用同一 collection + topk + filter + seed，看到的是同一批文档；固定 seed 可重放。';
+    } else {
+        contextLine = '画像为独立采样；进入文档页时会沿用这次采样的 topk / filter / seed。';
+    }
+    const recalcButton = staleContext
+        ? '<button class="btn btn-primary btn-sm" style="flex:none;margin-left:8px" onclick="recalcProfileFromCurrentView()">用当前视图重算画像</button>'
+        : '';
     return `<div class="sample-notice ${unavailable ? '' : 'info'}">
         <span style="flex:none">${unavailable ? '⚠' : 'ℹ'}</span>
         <div style="flex:1">
             <strong>采样摘要（估计值 · 样本 n=${profile.sample_size}）。</strong>
             <div style="margin-top:4px">${escapeHtml(parts.join(' · '))}</div>
-            <div style="margin-top:4px">${unavailable
-                ? escapeHtml(profileUnavailableText(profile))
-                : '画像与文档页共用同一 collection + topk + filter + seed，看到的是同一批文档；固定 seed 可重放。'}</div>
+            <div style="margin-top:4px">${contextLine}</div>
         </div>
         <button class="btn btn-secondary btn-sm" style="flex:none" onclick="refreshProfile()">重新采样</button>
+        ${recalcButton}
     </div>`;
 }
 
@@ -2516,13 +2594,28 @@ function healthCheckCard(profile) {
     </div>`;
 }
 
+function buildProfileParams({ topk = 100, filter = '', seed = null } = {}) {
+    const params = new URLSearchParams({ topk: String(topk || 100) });
+    if (filter) params.set('filter', filter);
+    if (seed !== null && seed !== undefined) params.set('seed', String(seed));
+    return params;
+}
+
 async function refreshProfile() {
     if (!state.selectedCollection) return;
     showLoading('重新采样并计算画像...');
     try {
+        // 「重新采样」= 新 seed；但沿用当前文档视图的 topk 与过滤条件，
+        // 避免画像与文档页莫名其妙地换了另一套参数。
+        const docMeta = state.documentSampleMeta;
+        const params = buildProfileParams({
+            topk: (docMeta && docMeta.topk) || 100,
+            filter: (state.documentsFilter || '').trim(),
+            seed: null
+        });
         const data = await apiCall(
             'GET',
-            `/api/collections/${encodeURIComponent(state.selectedCollection)}/profile?topk=100`
+            `/api/collections/${encodeURIComponent(state.selectedCollection)}/profile?${params.toString()}`
         );
         state.profile = data;
         state.profileSampleMeta = data;
@@ -2530,6 +2623,34 @@ async function refreshProfile() {
         showToast('已重新采样并刷新画像', 'success');
     } catch (e) {
         showToast('画像刷新失败: ' + e.message, 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+async function recalcProfileFromCurrentView() {
+    const meta = state.documentSampleMeta;
+    if (!state.selectedCollection || !meta) {
+        showToast('当前没有可复用的文档视图采样', 'info');
+        return;
+    }
+    showLoading('按当前视图重算画像...');
+    try {
+        const params = buildProfileParams({
+            topk: meta.topk,
+            filter: meta.filter || '',
+            seed: meta.seed
+        });
+        const data = await apiCall(
+            'GET',
+            `/api/collections/${encodeURIComponent(state.selectedCollection)}/profile?${params.toString()}`
+        );
+        state.profile = data;
+        state.profileSampleMeta = data;
+        renderTab();
+        showToast('已按当前文档视图重算画像', 'success');
+    } catch (e) {
+        showToast('画像重算失败: ' + e.message, 'error');
     } finally {
         hideLoading();
     }
@@ -2785,7 +2906,8 @@ async function applyFilterBuilder(scope) {
     if (scope === 'docs') {
         state.documentsFilter = fb.expression;
         showToast(fb.expression ? '过滤条件已应用' : '已清空过滤条件', 'success');
-        await loadDocuments();
+        // 显式更新上下文：过滤条件变化，沿用当前 seed，context_key 随之变化
+        await loadDocuments(currentDocSampleSeed());
     } else {
         const input = document.getElementById('search-filter');
         if (input) input.value = fb.expression;
@@ -2831,7 +2953,8 @@ function searchFieldKeys() {
 function sampleMethodLabel(method) {
     const labels = {
         random_vector_topk: '随机向量 TopK 近邻',
-        exact_query: '精确 TopK 检索'
+        exact_query: '精确 TopK 检索',
+        fetch_by_id: '按 ID 精确取回'
     };
     return labels[method] || method || '未知方式';
 }
@@ -2844,6 +2967,7 @@ function samplingMetaHtml(meta) {
     parts.push(`方式：${sampleMethodLabel(meta.method)}`);
     if (meta.filter) parts.push(`过滤：${meta.filter}`);
     if (meta.seed !== null && meta.seed !== undefined) parts.push(`seed ${meta.seed}`);
+    if (meta.context_key) parts.push(`context ${meta.context_key}`);
     return `
         <div class="sample-notice ${sampled ? '' : 'info'}">
             <span style="flex:none">${sampled ? '⚠' : 'ℹ'}</span>
@@ -2852,7 +2976,9 @@ function samplingMetaHtml(meta) {
                 <div style="margin-top:4px">${escapeHtml(parts.join(' · '))}</div>
                 <div style="margin-top:4px">${sampled
                     ? '仅覆盖集合中的部分文档；固定当前 seed 可重放同一批数据。'
-                    : '结果来自指定向量 / ID 的精确 TopK 查询。'}</div>
+                    : (meta.method === 'fetch_by_id'
+                        ? '结果来自指定 ID 的精确取回；未命中的 ID 会单独列出。'
+                        : '结果来自指定向量 / ID 的精确 TopK 查询。')}</div>
             </div>
         </div>`;
 }
@@ -2864,12 +2990,12 @@ function buildReplayParams(meta, source) {
     const collection = (meta && meta.collection) || state.selectedCollection || '';
     if (source === 'search') {
         const request = state.lastSearchRequest || {};
+        // 精确检索没有 seed，复现参数里也不再出现 seed 字段
         const payload = {
             endpoint: `POST /api/collections/${collection}/query`,
             method: 'exact_query',
             topk: meta.topk ?? null,
-            filter: meta.filter || null,
-            seed: meta.seed ?? null
+            filter: meta.filter || null
         };
         if (request.id) payload.id = request.id;
         if (Array.isArray(request.vector)) payload.vector = request.vector;
@@ -2936,11 +3062,11 @@ function replayView(source) {
     } else if (source === 'visualize') {
         const topkSelect = document.getElementById('viz-topk');
         if (topkSelect && meta.topk) topkSelect.value = String(meta.topk);
-        loadVisualization(meta.seed, meta.topk);
+        const filterInput = document.getElementById('viz-filter');
+        if (filterInput) filterInput.value = meta.filter || '';
+        loadVisualization(meta.seed, meta.topk, meta.filter || '');
     } else {
-        const seedInput = document.getElementById('search-seed');
-        if (seedInput) seedInput.value = String(meta.seed);
-        performSearch();
+        showToast('精确检索没有采样可重放，请直接再次搜索', 'info');
     }
 }
 
@@ -2950,7 +3076,9 @@ function replayView(source) {
 async function exportCurrentView(source) {
     const isDocs = source === 'documents';
     const docs = isDocs ? state.documents : state.searchResults;
-    const meta = isDocs ? state.documentSampleMeta : state.searchSampleMeta;
+    const meta = isDocs
+        ? (state.documentsSource === 'by_ids' ? state.documentsFetchMeta : state.documentSampleMeta)
+        : state.searchSampleMeta;
     if (!Array.isArray(docs) || !docs.length) {
         showToast('当前视图没有可导出的数据', 'error');
         return;
@@ -2997,39 +3125,81 @@ async function exportCurrentView(source) {
 }
 
 // ================================================================
-//  搜索历史（localStorage，最近 20 条，可一键带 seed 重放）
+//  搜索历史（localStorage，最近 20 条；精确检索不保存 seed）
 // ================================================================
 const SEARCH_HISTORY_KEY = 'dvm.searchHistory.v1';
 const SEARCH_HISTORY_LIMIT = 20;
+
+function normalizeHistoryItem(item) {
+    if (!item || typeof item !== 'object') return null;
+    const vector = Array.isArray(item.vector) && item.vector.length ? item.vector : null;
+    return {
+        ...item,
+        mode: item.mode || 'vector',
+        vector,
+        // 旧历史没有 vector_saved 字段：有向量就视为已保存，缺字段不报错也不清空
+        vector_saved: item.vector_saved === undefined ? !!vector : (item.vector_saved === true && !!vector)
+    };
+}
 
 function loadSearchHistory() {
     try {
         const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
         const parsed = raw ? JSON.parse(raw) : [];
-        return Array.isArray(parsed) ? parsed.slice(0, SEARCH_HISTORY_LIMIT) : [];
+        if (!Array.isArray(parsed)) return [];
+        return parsed
+            .map(normalizeHistoryItem)
+            .filter(Boolean)
+            .slice(0, SEARCH_HISTORY_LIMIT);
     } catch (e) {
         return [];
     }
 }
 
 function persistSearchHistory() {
-    const items = state.searchHistory.slice(0, SEARCH_HISTORY_LIMIT);
+    const items = state.searchHistory
+        .map(normalizeHistoryItem)
+        .filter(Boolean)
+        .slice(0, SEARCH_HISTORY_LIMIT);
+
+    // 先尝试完整保存（含全部向量）
+    const full = items.map(item => ({ ...item, vector_saved: !!item.vector }));
     try {
-        localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(items));
+        localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(full));
+        state.searchHistory = full;
+        return;
+    } catch (e) { /* 配额不足，按条目降级 */ }
+
+    // 配额不足时逐条降级：从最新一条开始保留向量，放不下就停，
+    // 不再像以前那样把所有向量一次性清空。
+    let persisted = items.map(item => ({ ...item, vector: null, vector_saved: false }));
+    try {
+        localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(persisted));
     } catch (e) {
-        // 向量占满配额时退化为不保存向量，历史仍能重放 ID / 文本 / seed
-        try {
-            localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(
-                items.map(item => ({ ...item, vector: null }))
-            ));
-        } catch (e2) { /* 隐私模式等不可写场景：只保留内存态 */ }
+        // 连不含向量的历史都写不进去：只保留内存态，不假装已持久化
+        state.searchHistory = persisted;
+        return;
     }
+    for (let i = 0; i < items.length; i += 1) {
+        if (!items[i].vector) continue;
+        const candidate = persisted.map((item, index) => (
+            index === i ? { ...item, vector: items[i].vector, vector_saved: true } : item
+        ));
+        try {
+            localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(candidate));
+            persisted = candidate;
+        } catch (e) {
+            // 更新的已经尽量保存；更旧的向量只会让体积更大
+            break;
+        }
+    }
+    state.searchHistory = persisted;
 }
 
 function searchHistorySignature(item) {
     return JSON.stringify([
         item.collection, item.mode, item.topk, item.filter,
-        item.seed, item.id, item.text
+        item.id, item.text, item.embeddingModel
     ]);
 }
 
@@ -3069,16 +3239,14 @@ function renderSearchHistory() {
             <div class="empty-state" style="padding:24px">
                 <div class="empty-state-icon">🕘</div>
                 <div class="empty-state-title">暂无查询历史</div>
-                <div class="empty-state-desc">搜索成功后会自动记录最近 20 条，可一键带 seed 重放</div>
+                <div class="empty-state-desc">搜索成功后会自动记录最近 20 条，可一键重放</div>
             </div>`;
         return;
     }
 
-    const modeLabels = { vector: '按向量', id: '按 ID', text: '按文本' };
+    const modeLabels = { vector: '按向量', id: '按 ID 近邻', text: '按文本' };
     el.innerHTML = `<div class="history-list">${items.map((item, i) => {
         const mode = item.mode || 'vector';
-        const seedPart = item.seed !== null && item.seed !== undefined
-            ? ` · seed ${escapeHtml(String(item.seed))}` : '';
         let target = '';
         if (mode === 'id') {
             target = `ID: ${escapeHtml(item.id || '')}`;
@@ -3090,19 +3258,22 @@ function renderSearchHistory() {
                 : '';
             target = `向量: [${escapeHtml(preview)}${item.vector && item.vector.length > 4 ? ' …' : ''}]`;
         }
+        const missingVector = mode === 'vector'
+            && (!Array.isArray(item.vector) || item.vector_saved === false);
         return `
             <div class="history-item">
                 <div class="history-main">
                     <div>
                         <span class="tag tag-blue">${escapeHtml(modeLabels[mode] || mode)}</span>
                         <code>${escapeHtml(item.collection || '')}</code>
-                        · TopK ${escapeHtml(String(item.topk ?? ''))}${seedPart}
+                        · TopK ${escapeHtml(String(item.topk ?? ''))}
                     </div>
                     <div class="history-sub">${target}${item.filter ? ` · 过滤 ${escapeHtml(item.filter)}` : ''}</div>
                 </div>
                 <div class="history-actions">
                     <span class="history-time">${escapeHtml(item.ts ? new Date(item.ts).toLocaleString() : '')}</span>
-                    <button class="btn btn-secondary btn-sm" onclick="replaySearch(${i})">重放</button>
+                    ${missingVector ? '<span class="form-hint" style="margin:0">向量未保存</span>' : ''}
+                    <button class="btn btn-secondary btn-sm" onclick="replaySearch(${i})" ${missingVector ? 'disabled' : ''}>重放</button>
                     <button class="btn btn-ghost btn-sm" onclick="removeSearchHistory(${i})">删除</button>
                 </div>
             </div>`;
@@ -3112,6 +3283,10 @@ function renderSearchHistory() {
 async function replaySearch(index) {
     const item = state.searchHistory[index];
     if (!item) return;
+    if (item.mode === 'vector' && (!Array.isArray(item.vector) || item.vector_saved === false)) {
+        showToast('该历史记录没有保存向量，无法重放；请重新搜索', 'error');
+        return;
+    }
     if (item.collection && item.collection !== state.selectedCollection) {
         await selectCollection(item.collection);
     }
@@ -3124,8 +3299,6 @@ async function replaySearch(index) {
     if (topkEl) topkEl.value = String(item.topk || 10);
     const filterEl = document.getElementById('search-filter');
     if (filterEl) filterEl.value = item.filter || '';
-    const seedEl = document.getElementById('search-seed');
-    if (seedEl) seedEl.value = item.seed !== null && item.seed !== undefined ? String(item.seed) : '';
 
     if (item.mode === 'id') {
         const idEl = document.getElementById('search-id');
@@ -3234,13 +3407,14 @@ async function renderDocuments() {
                 <span class="card-title">文档列表 — ${escapeHtml(state.selectedCollection)}</span>
                 <div>
                     <label style="font-size:12px;color:var(--text-secondary)">显示数量</label>
-                    <select id="doc-topk" class="form-select" style="width:auto;display:inline-block;margin-left:8px" onchange="loadDocuments()">
+                    <select id="doc-topk" class="form-select" style="width:auto;display:inline-block;margin-left:8px" onchange="onDocTopkChange()">
                         <option value="50">50</option>
                         <option value="100" selected>100</option>
                         <option value="200">200</option>
                         <option value="500">500</option>
                     </select>
-                    <button class="btn btn-secondary btn-sm" style="margin-left:8px" onclick="loadDocuments()">刷新</button>
+                    <button class="btn btn-secondary btn-sm" style="margin-left:8px" onclick="replayDocumentSample()">重放当前采样</button>
+                    <button class="btn btn-secondary btn-sm" style="margin-left:8px" onclick="loadNewDocumentSample()">换一批</button>
                     <label style="font-size:12px;color:var(--text-secondary);margin-left:12px">
                         <input type="checkbox" id="doc-export-vector"> 含向量
                     </label>
@@ -3249,14 +3423,70 @@ async function renderDocuments() {
                     <button class="btn btn-danger btn-sm" id="doc-delete-selected" style="margin-left:8px" onclick="deleteSelectedDocs()" disabled>删除选中 (0)</button>
                 </div>
             </div>
+            <div class="card-body" style="padding-bottom:0">
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                    <label class="form-label" style="margin:0">按 ID 取回</label>
+                    <textarea class="form-textarea" id="doc-fetch-ids" rows="2" style="flex:1;min-width:240px"
+                              placeholder="粘贴文档 ID，逗号或换行分隔"></textarea>
+                    <button class="btn btn-secondary btn-sm" onclick="fetchDocsByIdsFromInput()">按 ID 取回</button>
+                    <span class="form-hint" style="margin:0">精确取回，不受当前采样/过滤影响；结果复用下方表格、详情与导出</span>
+                </div>
+            </div>
             <div class="card-body" id="doc-content">
-                <div class="empty-state"><div class="empty-state-icon">📄</div><div class="empty-state-title">点击刷新加载文档</div></div>
+                <div class="empty-state"><div class="empty-state-icon">📄</div><div class="empty-state-title">正在加载文档</div></div>
             </div>
         </div>
     `;
     renderFilterBuilder('docs');
-    // 复用概览画像的采样上下文：同一 collection + topk + filter + seed → 同一批文档
-    await loadDocuments(state.profileSampleMeta ? state.profileSampleMeta.seed : undefined);
+    // 首次进入沿用画像的 topk + filter + seed；之后沿用当前文档视图的采样上下文。
+    const meta = state.documentSampleMeta || state.profileSampleMeta;
+    if (meta) {
+        setDocTopkValue(meta.topk);
+        state.documentsFilter = meta.filter || '';
+        await loadDocuments(meta.seed, meta.topk);
+    } else {
+        await loadDocuments();
+    }
+}
+
+function setDocTopkValue(topk) {
+    const select = document.getElementById('doc-topk');
+    if (!select || topk === null || topk === undefined) return;
+    const value = String(topk);
+    if (!Array.from(select.options).some(option => option.value === value)) {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = value;
+        select.appendChild(option);
+    }
+    select.value = value;
+}
+
+function currentDocSampleSeed() {
+    const meta = state.documentSampleMeta;
+    return meta && meta.seed !== null && meta.seed !== undefined ? meta.seed : undefined;
+}
+
+function replayDocumentSample() {
+    const meta = state.documentSampleMeta;
+    if (!meta || meta.seed === null || meta.seed === undefined) {
+        showToast('当前没有可重放的采样上下文', 'info');
+        return;
+    }
+    state.documentsFilter = meta.filter || '';
+    setDocTopkValue(meta.topk);
+    loadDocuments(meta.seed, meta.topk);
+}
+
+function loadNewDocumentSample() {
+    // 只有「换一批」才生成新 seed：不传 seed，由服务端补一个新值。
+    loadDocuments();
+    showToast('已生成新一批随机采样', 'info');
+}
+
+function onDocTopkChange() {
+    // 显式更新上下文：沿用当前 seed，TopK 改变后 context_key 随之变化。
+    loadDocuments(currentDocSampleSeed());
 }
 
 async function loadDocuments(seed, topkOverride) {
@@ -3276,7 +3506,11 @@ async function loadDocuments(seed, topkOverride) {
         state.documents = data.docs || [];
         state.documentDimension = data.dimension || 128;
         state.documentSampleMeta = data;
+        state.documentsSource = 'sample';
+        state.documentsFetchMeta = null;
+        state.documentsNotFound = [];
         state.docSelection = new Set();
+        setDocTopkValue(data.topk);
         renderDocumentTable();
         updateDocSelectionUI();
     } catch (e) {
@@ -3284,14 +3518,64 @@ async function loadDocuments(seed, topkOverride) {
     }
 }
 
+function parseDocIdsInput(raw) {
+    return Array.from(new Set(
+        String(raw || '')
+            .split(/[\s,，;；]+/)
+            .map(item => item.trim())
+            .filter(Boolean)
+    ));
+}
+
+async function fetchDocsByIdsFromInput() {
+    const input = document.getElementById('doc-fetch-ids');
+    const ids = parseDocIdsInput(input ? input.value : '');
+    if (!ids.length) {
+        showToast('请先粘贴要取回的文档 ID', 'error');
+        return;
+    }
+    const content = document.getElementById('doc-content');
+    if (content) {
+        content.innerHTML = '<div style="text-align:center;padding:40px"><div class="spinner" style="margin:0 auto"></div><p style="margin-top:12px;color:var(--text-muted)">按 ID 取回中...</p></div>';
+    }
+    try {
+        const data = await apiCall(
+            'POST',
+            `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs/by_ids`,
+            { ids, include_vector: true }
+        );
+        state.documents = data.found || [];
+        state.documentsSource = 'by_ids';
+        state.documentsFetchMeta = data;
+        state.documentsNotFound = data.not_found || [];
+        state.docSelection = new Set();
+        renderDocumentTable();
+        updateDocSelectionUI();
+        const notFound = state.documentsNotFound;
+        if (notFound.length) {
+            showToast(`已取回 ${state.documents.length} 条；${notFound.length} 个 ID 未找到（not_found）`, 'info');
+        } else {
+            showToast(`已按 ID 取回 ${state.documents.length} 条文档`, 'success');
+        }
+    } catch (e) {
+        if (content) {
+            content.innerHTML = `<div class="empty-state"><div class="empty-state-icon">⚠</div><div class="empty-state-title">按 ID 取回失败</div><div class="empty-state-desc">${escapeHtml(e.message)}</div></div>`;
+        }
+        showToast('按 ID 取回失败: ' + e.message, 'error');
+    }
+}
+
 function renderDocumentTable() {
     const content = document.getElementById('doc-content');
     if (!content) return;
 
-    const meta = state.documentSampleMeta || {};
+    const byIds = state.documentsSource === 'by_ids';
+    const meta = byIds ? (state.documentsFetchMeta || {}) : (state.documentSampleMeta || {});
 
     if (state.documents.length === 0) {
-        content.innerHTML = samplingMetaHtml(meta) + replayBarHtml(meta, 'documents') + renderDocsEmptyState(meta);
+        content.innerHTML = samplingMetaHtml(meta)
+            + (byIds ? '' : replayBarHtml(meta, 'documents'))
+            + renderDocsEmptyState(meta);
         focusPendingDoc();
         return;
     }
@@ -3308,13 +3592,16 @@ function renderDocumentTable() {
     const filterExpr = (state.documentsFilter || '').trim();
     content.innerHTML = `
         ${samplingMetaHtml(meta)}
-        ${replayBarHtml(meta, 'documents')}
+        ${byIds ? '' : replayBarHtml(meta, 'documents')}
+        ${renderDocsNotFoundNotice()}
         <p style="margin-bottom:12px;font-size:13px;color:var(--text-secondary)">
-            ${meta.sampled
-                ? `本次采样 <strong>${state.documents.length}</strong> 条文档（非全量）`
-                : `共 <strong>${state.documents.length}</strong> 条文档`}，向量维度: ${state.documentDimension}
+            ${byIds
+                ? `按 ID 取回 <strong>${state.documents.length}</strong> 条文档`
+                : meta.sampled
+                    ? `本次采样 <strong>${state.documents.length}</strong> 条文档（非全量）`
+                    : `共 <strong>${state.documents.length}</strong> 条文档`}，向量维度: ${state.documentDimension}
         </p>
-        ${filterExpr ? `<div class="filter-active">当前过滤：<code>${escapeHtml(filterExpr)}</code></div>` : ''}
+        ${filterExpr && !byIds ? `<div class="filter-active">当前过滤：<code>${escapeHtml(filterExpr)}</code></div>` : ''}
         <div class="table-wrap">
             <table class="data-table">
                 <thead>
@@ -3382,8 +3669,34 @@ function focusPendingDoc() {
     }
 }
 
+function renderDocsNotFoundNotice() {
+    if (state.documentsSource !== 'by_ids' || !(state.documentsNotFound || []).length) return '';
+    const missing = state.documentsNotFound;
+    const shown = missing.slice(0, 20).map(id => `<code>${escapeHtml(id)}</code>`).join('、');
+    const more = missing.length > 20 ? ` 等 ${missing.length} 个` : '';
+    return `<div class="sample-notice">
+        <span style="flex:none">⚠</span>
+        <div>
+            <strong>${missing.length} 个 ID 未找到（not_found）。</strong>
+            <div style="margin-top:4px">${shown}${more}</div>
+            <div style="margin-top:4px">未找到不代表集合为空；可检查 ID 或点击「重放当前采样」回到采样视图。</div>
+        </div>
+    </div>`;
+}
+
 function renderDocsEmptyState(meta) {
-    const reason = meta.empty_reason || (meta.filter ? 'filter_no_match' : 'collection_empty');
+    if (state.documentsSource === 'by_ids') {
+        const missing = state.documentsNotFound || [];
+        const shown = missing.slice(0, 20).map(id => `<code>${escapeHtml(id)}</code>`).join('、');
+        return `
+            <div class="empty-state">
+                <div class="empty-state-icon">🔎</div>
+                <div class="empty-state-title">按 ID 未取回任何文档</div>
+                <div class="empty-state-desc">请求的 ${missing.length} 个 ID 均未找到（not_found）；这不代表集合为空。</div>
+                ${shown ? `<div class="form-hint" style="margin-top:8px">${shown}</div>` : ''}
+            </div>`;
+    }
+    const reason = meta.empty_reason || (meta.filter ? 'filter_no_match' : 'unknown');
     const configs = {
         collection_empty: {
             icon: '📄',
@@ -3398,10 +3711,15 @@ function renderDocsEmptyState(meta) {
         sample_no_hit: {
             icon: '🎲',
             title: '本次随机采样未命中文档',
-            desc: '集合非空，但这次随机采样没有取到文档；可刷新重试或增大显示数量。'
+            desc: '集合非空，但这次随机采样没有取到文档；可点击「换一批」重试或增大显示数量。'
+        },
+        unknown: {
+            icon: '❓',
+            title: '本次采样为空，且无法读取集合总数',
+            desc: '这不代表集合为空；可稍后重试或检查集合状态。'
         }
     };
-    const cfg = configs[reason] || configs.collection_empty;
+    const cfg = configs[reason] || configs.unknown;
     const filterLine = meta.filter
         ? `<div class="filter-active" style="margin-top:12px">当前过滤：<code>${escapeHtml(meta.filter)}</code></div>`
         : '';
@@ -3493,8 +3811,8 @@ async function deleteDocsWithBackup(ids) {
         }
         showToast(message, 'success');
         state.docSelection = new Set();
-        // 沿用当前 TopK 与过滤条件刷新；随机采样本身会重新取中心，提示条已明确说明
-        await loadDocuments();
+        // 删除后沿用当前 seed / TopK / 过滤条件刷新，采样上下文显式更新
+        await loadDocuments(currentDocSampleSeed());
     } catch (e) {
         showToast('删除失败: ' + e.message, 'error');
     } finally {
@@ -3764,7 +4082,7 @@ async function pollImportProgress(token) {
 async function finishImportRefresh() {
     const progress = state.importSession && state.importSession.progress;
     if (progress && progress.state === 'done' && (progress.submitted || 0) > 0) {
-        await loadDocuments();
+        await loadDocuments(currentDocSampleSeed());
     }
     await loadBackups();
 }
@@ -3972,7 +4290,7 @@ async function restoreBackup(filename) {
         let message = data.message || `恢复完成：提交 ${data.submitted} 条`;
         if (data.failed) message += `，失败 ${data.failed} 条`;
         showToast(message, data.failed ? 'info' : 'success');
-        if (collection === state.selectedCollection) await loadDocuments();
+        if (collection === state.selectedCollection) await loadDocuments(currentDocSampleSeed());
         await loadBackups();
     } catch (e) {
         showToast('恢复失败: ' + e.message, 'error');
@@ -3994,7 +4312,7 @@ function renderSearch() {
                         <label class="form-label">搜索方式</label>
                         <select class="form-select" id="search-mode" onchange="toggleSearchMode()">
                             <option value="vector">按向量搜索</option>
-                            <option value="id">按 ID 搜索（查找相似）</option>
+                            <option value="id">按 ID 找相似（近邻）</option>
                             <option value="text">按文本搜索（需 Embedding 模型）</option>
                         </select>
                     </div>
@@ -4011,6 +4329,7 @@ function renderSearch() {
                     <div class="form-group" id="search-id-group" style="display:none">
                         <label class="form-label">文档 ID</label>
                         <input type="text" class="form-input" id="search-id" placeholder="输入已存在的文档 ID">
+                        <div class="form-hint">要精确取回文档请用文档页的按 ID 取回</div>
                     </div>
 
                     <div class="form-group" id="search-text-group" style="display:none">
@@ -4029,12 +4348,6 @@ function renderSearch() {
                     <div class="form-group">
                         <label class="form-label">返回数量 (Top K)</label>
                         <input type="number" class="form-input" id="search-topk" value="10" min="1" max="1000">
-                    </div>
-
-                    <div class="form-group">
-                        <label class="form-label">采样 Seed（可选）</label>
-                        <input type="number" class="form-input" id="search-seed" placeholder="留空由服务端生成">
-                        <div class="form-hint">用于记住/重放本次查询；精确检索本身不受 seed 影响</div>
                     </div>
 
                     <div class="form-group">
@@ -4115,16 +4428,11 @@ async function performSearch() {
     const filter = document.getElementById('search-filter').value.trim();
     const includeVector = document.getElementById('search-include-vector').checked;
     const resultsEl = document.getElementById('search-results');
-    const seedInput = document.getElementById('search-seed');
-    const seedRaw = seedInput ? seedInput.value.trim() : '';
     let searchText = '';
     let embeddingModel = '';
 
+    // 精确检索没有 seed，请求体不再携带该字段
     let body = { topk, filter: filter || undefined, include_vector: includeVector };
-    if (seedRaw) {
-        // 纯数字转成整数；非法值原样提交，由后端返回 400 并提示
-        body.seed = /^\d+$/.test(seedRaw) ? parseInt(seedRaw, 10) : seedRaw;
-    }
 
     if (mode === 'vector') {
         let vecStr = document.getElementById('search-vector').value.trim();
@@ -4165,7 +4473,6 @@ async function performSearch() {
             mode,
             topk: data.topk ?? topk,
             filter: data.filter || '',
-            seed: data.seed,
             id: body.id || null,
             vector: Array.isArray(body.vector) ? body.vector : null,
             text: mode === 'text' ? searchText : null
@@ -4176,7 +4483,6 @@ async function performSearch() {
             mode,
             topk: data.topk ?? topk,
             filter: data.filter || '',
-            seed: data.seed,
             include_vector: includeVector,
             id: body.id || null,
             text: mode === 'text' ? searchText : null,
@@ -4196,13 +4502,14 @@ function renderSearchResults() {
     const resultsEl = document.getElementById('search-results');
     const countEl = document.getElementById('result-count');
     const meta = state.searchSampleMeta || {};
+    const semantics = scoreSemantics(meta);
 
     if (state.searchResults.length === 0) {
         countEl.textContent = '';
         const emptyCopy = meta.filter
             ? { icon: '🔎', title: '过滤条件没有匹配的文档', desc: '可调整或清空过滤条件后重新搜索。' }
             : { icon: '📭', title: '没有匹配的文档', desc: '集合中可能没有可检索的文档，或查询条件过于严格。' };
-        resultsEl.innerHTML = samplingMetaHtml(meta) + replayBarHtml(meta, 'search') + `
+        resultsEl.innerHTML = samplingMetaHtml(meta) + `
             <div class="empty-state">
                 <div class="empty-state-icon">${emptyCopy.icon}</div>
                 <div class="empty-state-title">${emptyCopy.title}</div>
@@ -4224,14 +4531,13 @@ function renderSearchResults() {
 
     resultsEl.innerHTML = `
         ${samplingMetaHtml(meta)}
-        ${replayBarHtml(meta, 'search')}
         <div class="table-wrap" style="margin-bottom:16px">
             <table class="data-table">
                 <thead>
                     <tr>
                         <th>#</th>
                         <th>ID</th>
-                        <th>相似度</th>
+                        <th>${escapeHtml(semantics.label)}</th>
                         ${fieldList.map(k => `<th>${escapeHtml(k)}</th>`).join('')}
                         <th>操作</th>
                     </tr>
@@ -4240,25 +4546,17 @@ function renderSearchResults() {
                     ${state.searchResults.map((r, i) => {
                         const id = r.id || r.doc_id || `#${i}`;
                         const score = r.score ?? r.similarity ?? 0;
-                        const pct = (score * 100).toFixed(1);
                         const fields = r.fields || r.metadata || {};
                         const vec = r.vector || r.values || [];
                         return `
                             <tr>
                                 <td>${i + 1}</td>
                                 <td><strong>${escapeHtml(id)}</strong></td>
-                                <td>
-                                    <div class="score-bar">
-                                        <div class="score-bar-track">
-                                            <div class="score-bar-fill" style="width:${pct}%;background:${scoreColor(score)}"></div>
-                                        </div>
-                                        <span style="font-size:12px;min-width:48px">${pct}%</span>
-                                    </div>
-                                </td>
+                                <td>${renderScoreCell(score, semantics, i, state.searchResults.length)}</td>
                                 ${fieldList.map(k => `<td>${escapeHtml(truncate(fields[k], 25))}</td>`).join('')}
                                 <td>
                                     <div class="row-actions">
-                                        <button class="btn btn-secondary btn-sm" onclick='showDocDetail(${JSON.stringify({id, score, fields, vec}).replace(/'/g,"&#39;")})'>详情</button>
+                                        <button class="btn btn-secondary btn-sm" onclick='showDocDetail(${JSON.stringify({id, score, fields, vec, semantics}).replace(/'/g,"&#39;")})'>详情</button>
                                         <button class="btn btn-secondary btn-sm" onclick="viewSimilarFromSearch(${i})">查看相似 TopK</button>
                                     </div>
                                 </td>
@@ -4268,7 +4566,7 @@ function renderSearchResults() {
             </table>
         </div>
         <div class="card">
-            <div class="card-header"><span class="card-title">相似度分布</span></div>
+            <div class="card-header"><span class="card-title">${escapeHtml(semantics.label)}分布</span></div>
             <div class="card-body">
                 <div class="chart-container"><canvas id="score-chart"></canvas></div>
             </div>
@@ -4284,19 +4582,30 @@ function renderScoreChart() {
 
     if (state.charts.score) state.charts.score.destroy();
 
+    const semantics = scoreSemantics(state.searchSampleMeta);
     const labels = state.searchResults.map((r, i) => `#${i + 1}`);
-    const scores = state.searchResults.map(r => {
-        const s = r.score ?? r.similarity ?? 0;
-        return Number(s).toFixed(4);
-    });
-    const colors = scores.map(s => scoreColor(parseFloat(s)));
+    const scores = state.searchResults.map(r => Number(r.score ?? r.similarity ?? 0));
+    const colors = state.searchResults.map((r, i) => (
+        semantics.percent_0_1
+            ? scoreColor(scores[i])
+            : rankColor(i, state.searchResults.length)
+    ));
+
+    const yScale = {
+        title: { display: true, text: semantics.label }
+    };
+    // 只有 cosine 的 0~1 语义才固定 0~1 轴；距离 / 内积不设上限
+    if (semantics.percent_0_1) {
+        yScale.beginAtZero = true;
+        yScale.max = 1;
+    }
 
     state.charts.score = new Chart(canvas, {
         type: 'bar',
         data: {
             labels,
             datasets: [{
-                label: '相似度',
+                label: semantics.label,
                 data: scores,
                 backgroundColor: colors,
                 borderRadius: 4
@@ -4307,7 +4616,7 @@ function renderScoreChart() {
             maintainAspectRatio: false,
             plugins: { legend: { display: false } },
             scales: {
-                y: { beginAtZero: true, max: 1, title: { display: true, text: '相似度' } },
+                y: yScale,
                 x: { title: { display: true, text: '结果序号' } }
             }
         }
@@ -4315,6 +4624,11 @@ function renderScoreChart() {
 }
 
 function showDocDetail(data) {
+    const semantics = data.semantics || DEFAULT_SCORE_SEMANTICS;
+    const scoreText = formatScoreValue(data.score, semantics);
+    const scoreStyle = semantics.percent_0_1
+        ? `color:${scoreColor(data.score)}`
+        : 'color:var(--text-primary)';
     // 用 modal 展示详情
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay show';
@@ -4326,8 +4640,8 @@ function showDocDetail(data) {
             </div>
             <div class="modal-body">
                 <div class="form-group">
-                    <label class="form-label">相似度</label>
-                    <div style="font-size:18px;font-weight:600;color:${scoreColor(data.score)}">${(data.score * 100).toFixed(2)}%</div>
+                    <label class="form-label">${escapeHtml(semantics.label)}</label>
+                    <div style="font-size:18px;font-weight:600;${scoreStyle}">${escapeHtml(scoreText)}</div>
                 </div>
                 <div class="form-group">
                     <label class="form-label">向量 (${data.vec.length}维)</label>
@@ -4358,6 +4672,8 @@ function renderVisualize() {
                         <option value="200" selected>200</option>
                         <option value="500">500</option>
                     </select>
+                    <input type="text" class="form-input" id="viz-filter" style="width:220px;display:inline-block;margin-left:8px"
+                           value="${escapeAttr(state.documentsFilter || '')}" placeholder="过滤条件（可选）">
                     <button class="btn btn-primary btn-sm" style="margin-left:8px" onclick="loadVisualization()">生成可视化</button>
                 </div>
             </div>
@@ -4372,9 +4688,14 @@ function renderVisualize() {
     `;
 }
 
-async function loadVisualization(seed, topkOverride) {
+async function loadVisualization(seed, topkOverride, filterOverride) {
     const topkSelect = document.getElementById('viz-topk');
     const topk = topkOverride || (topkSelect ? parseInt(topkSelect.value) : 200) || 200;
+    const filterInput = document.getElementById('viz-filter');
+    const filterExpr = filterOverride !== undefined
+        ? String(filterOverride || '').trim()
+        : (filterInput ? filterInput.value.trim() : '');
+    if (filterInput) filterInput.value = filterExpr;
     const content = document.getElementById('viz-content');
 
     content.innerHTML = '<div style="text-align:center;padding:40px"><div class="spinner" style="margin:0 auto"></div><p style="margin-top:12px;color:var(--text-muted)">正在降维计算...</p></div>';
@@ -4383,6 +4704,7 @@ async function loadVisualization(seed, topkOverride) {
     try {
         const params = new URLSearchParams({ topk: String(topk) });
         if (seed !== undefined && seed !== null && seed !== '') params.set('seed', String(seed));
+        if (filterExpr) params.set('filter', filterExpr);
         const data = await apiCall('GET', `/api/collections/${encodeURIComponent(state.selectedCollection)}/visualize?${params.toString()}`);
         state.visualizeSampleMeta = data;
         renderScatterPlot(data);
@@ -4391,6 +4713,44 @@ async function loadVisualization(seed, topkOverride) {
     } finally {
         hideLoading();
     }
+}
+
+function renderVisualizeEmpty(data) {
+    const reason = data.empty_reason || 'unknown';
+    const configs = {
+        collection_empty: {
+            icon: '📄',
+            title: '集合中确实没有文档',
+            desc: '当前集合为空，没有可降维的向量。'
+        },
+        filter_no_match: {
+            icon: '🔎',
+            title: '过滤条件没有匹配的文档',
+            desc: '集合中可能有文档，但都不满足当前过滤条件。'
+        },
+        sample_no_hit: {
+            icon: '🎲',
+            title: '本次随机采样未命中',
+            desc: '集合非空，但这次随机采样没有取到文档；可重放或换一批后重试。'
+        },
+        insufficient_vectors: {
+            icon: '📉',
+            title: '含向量的文档不足 2 条',
+            desc: `本次采样 ${data.sample_count ?? 0} 条文档，其中含向量 ${data.vector_count ?? 0} 条；至少需要 2 条才能做 PCA。`
+        },
+        unknown: {
+            icon: '❓',
+            title: '本次采样为空，且无法读取集合总数',
+            desc: '这不代表集合为空；可稍后重试或检查集合状态。'
+        }
+    };
+    const cfg = configs[reason] || configs.unknown;
+    return `
+        <div class="empty-state">
+            <div class="empty-state-icon">${cfg.icon}</div>
+            <div class="empty-state-title">${cfg.title}</div>
+            <div class="empty-state-desc">${cfg.desc}</div>
+        </div>`;
 }
 
 function renderScatterPlot(data) {
@@ -4402,7 +4762,12 @@ function renderScatterPlot(data) {
     const meta = state.visualizeSampleMeta || {};
 
     if (points.length === 0) {
-        content.innerHTML = samplingMetaHtml(meta) + replayBarHtml(meta, 'visualize') + '<div class="empty-state"><div class="empty-state-icon">📭</div><div class="empty-state-title">无数据</div></div>';
+        content.innerHTML = samplingMetaHtml(meta)
+            + replayBarHtml(meta, 'visualize')
+            + renderVisualizeEmpty(data)
+            + `<div style="text-align:center;margin-top:12px">
+                <button class="btn btn-secondary btn-sm" onclick="loadVisualization()">换一批采样</button>
+            </div>`;
         return;
     }
 
@@ -4482,6 +4847,13 @@ function renderScatterPlot(data) {
 // ================================================================
 //  管理页
 // ================================================================
+// 与后端 COLLECTION_DTYPE_MAP 的键保持一致；不在前端提供后端未支持的类型
+const COLLECTION_DTYPE_OPTIONS = [
+    ['Float', 'Float (浮点)'],
+    ['Integer', 'Integer (整数)'],
+    ['Float32', 'Float32 (单精度浮点)']
+];
+
 function renderManage() {
     const importTarget = currentImportTarget();
     document.getElementById('tab-content').innerHTML = `
@@ -4554,8 +4926,9 @@ function renderManage() {
                     <div class="form-group">
                         <label class="form-label">数据类型</label>
                         <select class="form-select" id="new-col-dtype">
-                            <option value="Float">Float (浮点)</option>
-                            <option value="Binary">Binary (二进制)</option>
+                            ${COLLECTION_DTYPE_OPTIONS.map(([value, label]) =>
+                                `<option value="${escapeAttr(value)}">${escapeHtml(label)}</option>`
+                            ).join('')}
                         </select>
                     </div>
                     <button class="btn btn-primary" onclick="createCollection()" style="width:100%">创建集合</button>

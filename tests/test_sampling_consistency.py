@@ -148,13 +148,14 @@ def test_docs_empty_reasons_are_three_distinct_values(client, connect):
     }
 
 
-def test_docs_empty_reason_falls_back_when_stats_unavailable(client, connect):
+def test_docs_empty_reason_unknown_when_stats_unavailable(client, connect):
     connect([], dimension=2, stats_error=True)
 
     data = client.get('/api/collections/c1/docs').get_json()
 
     assert data['count'] == 0
-    assert data['empty_reason'] == 'collection_empty'
+    # 读不到总数时不能断言"集合为空"，只能说不知道
+    assert data['empty_reason'] == 'unknown'
 
 
 # ============================================================
@@ -217,7 +218,8 @@ def test_query_returns_full_sample_meta(client, connect):
         assert field in data
     assert data['collection'] == 'c1'
     assert data['topk'] == 25
-    assert data['seed'] == 42
+    # 精确检索不假装有 seed
+    assert data['seed'] is None
     assert data['filter'] == 'age > 18'
     assert data['sampled'] is False
     assert data['method'] == 'exact_query'
