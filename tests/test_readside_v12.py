@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from flask.testing import FlaskClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -79,9 +80,23 @@ class QueryOnlyClient:
         return self.collection
 
 
+class LocalTestClient(FlaskClient):
+    """默认带上 X-DVM-Client 的测试客户端：模拟前端 apiCall 的本地请求。
+
+    写接口统一要求该头，读侧用例直接复用本地客户端语义；缺头 403 的用例
+    单独用裸测试客户端（见 test_boundary_v131.py）。
+    """
+
+    def open(self, *args, **kwargs):
+        headers = dict(kwargs.pop('headers', None) or {})
+        headers.setdefault('X-DVM-Client', '1')
+        kwargs['headers'] = headers
+        return super().open(*args, **kwargs)
+
+
 @pytest.fixture
 def client():
-    return app_module.app.test_client()
+    return LocalTestClient(app_module.app)
 
 
 @pytest.fixture

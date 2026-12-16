@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from flask.testing import FlaskClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -41,9 +42,19 @@ class FakeClient:
         return self.collection
 
 
+class LocalTestClient(FlaskClient):
+    """默认带 X-DVM-Client 的测试客户端：模拟前端 apiCall 的本地请求。"""
+
+    def open(self, *args, **kwargs):
+        headers = dict(kwargs.pop('headers', None) or {})
+        headers.setdefault('X-DVM-Client', '1')
+        kwargs['headers'] = headers
+        return super().open(*args, **kwargs)
+
+
 @pytest.fixture
 def client():
-    return app_module.app.test_client()
+    return LocalTestClient(app_module.app)
 
 
 @pytest.fixture

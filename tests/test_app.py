@@ -11,6 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as app_module  # noqa: E402
 
 
+LOCAL_HEADERS = {'X-DVM-Client': '1'}
+
+
 # ============================================================
 #  假客户端：绕过 dashvector SDK，直接返回 dict/list
 # ============================================================
@@ -69,7 +72,7 @@ def make_docs(vectors):
     ('post', '/api/collections/c1/query', {'vector': [0.1, 0.2]}),
 ])
 def test_requires_connection(client, method, path, payload):
-    resp = getattr(client, method)(path, json=payload)
+    resp = getattr(client, method)(path, json=payload, headers=LOCAL_HEADERS)
     assert resp.status_code == 401
     assert resp.get_json()['error'] == '未连接到 DashVector，请先连接'
 

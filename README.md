@@ -10,7 +10,7 @@ A visual management tool for Alibaba Cloud DashVector vector database.
 - **Collection Browsing** - List / details / statistics
 - **Document Browsing** - Inspect document vectors and metadata, delete selected rows with pre-delete backup and restore
 - **Batch Import** - Three-step JSONL / CSV import (preview → validate → batched write), failed rows downloadable for retry
-- **Delete Backups** - Full docs are written to local `backups/` before deletion, restorable as inserts
+- **Delete Backups** - Full docs are written to local `backups/` before deletion; restore previews conflicts and can skip or overwrite
 - **Vector Search** - Search by vector / ID / text, with filter expressions, TopK, and similarity charts
 - **Vector Visualization** - 2D scatter plot via PCA dimensionality reduction, with explained variance ratio
 - **Management Operations** - Create / delete collections, insert / delete documents
@@ -39,7 +39,7 @@ Failed rows can be downloaded as JSONL (`{"id", "vector", "fields"}`) and upload
 
 ### Delete backups
 
-Deleting one or more selected docs first fetches the complete documents (`id + vector + fields`) and writes them to `backups/` under the config directory (filename includes collection and timestamp), then deletes. The backup list shows file, collection, count and time, with one-click "restore as insert" reusing the same batching logic. Batch delete only touches the selected IDs; filter-based deletion is not used.
+Deleting one or more selected docs first fetches the complete documents (`id + vector + fields`) and writes them to `backups/` under the config directory (filename includes collection and timestamp), then deletes. The backup list shows file, collection, count and time; "Restore (preview first)" runs a dry-run that reports how many docs would be inserted, already exist, or have a mismatched dimension, then writes only after you choose "Skip existing" or "Overwrite". Dimension mismatches are rejected before any write. Batch delete only touches the selected IDs; filter-based deletion is not used.
 
 ## Settings & Auto Update
 
