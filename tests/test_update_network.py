@@ -57,6 +57,8 @@ class BrokenStreamResponse(FakeResponse):
 def reset_update_module():
     app_module.UpdateState.status = 'idle'
     app_module.UpdateState.progress = 0
+    app_module.UpdateState.downloaded_bytes = 0
+    app_module.UpdateState.total_bytes = 0
     app_module.UpdateState.error = None
     app_module.UpdateState.version = None
     app_module.UpdateState.sha256 = None

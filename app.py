@@ -196,24 +196,38 @@ def _current_exe_path():
     return os.path.abspath(sys.executable)
 
 
-def can_auto_update():
-    """自动替换安装包需满足：Windows 打包模式 + exe 所在目录可写"""
-    if not _is_frozen_windows():
-        return False
+def auto_update_block_reason():
+    """
+    自动替换安装包不可用的原因；可用时返回 None。
+    供前端区分"macOS 只能手动下载""源码运行""目录只读"等不同引导文案。
+    """
+    if sys.platform == 'darwin':
+        return 'macos_manual'
+    if sys.platform != 'win32':
+        return 'unsupported_platform'
+    if not getattr(sys, 'frozen', False):
+        return 'source_run'
     try:
         # 用临时文件探测目录可写性，避免在安装目录留下探针文件
         fd, probe = tempfile.mkstemp(prefix='.dvm-write-', dir=get_base_dir())
         os.close(fd)
         os.remove(probe)
-        return True
+        return None
     except OSError:
-        return False
+        return 'readonly_dir'
+
+
+def can_auto_update():
+    """自动替换安装包需满足：Windows 打包模式 + exe 所在目录可写"""
+    return auto_update_block_reason() is None
 
 
 class UpdateState:
     """更新状态（后台线程写、接口读，读写都经 _update_lock）"""
     status = 'idle'        # idle / downloading / downloaded / applying / error
     progress = 0           # 百分比 0-100；-1 表示未知总大小
+    downloaded_bytes = 0   # 已下载字节数（progress=-1 时前端仍可展示体积）
+    total_bytes = 0        # 总字节数；0 表示服务端未给出 Content-Length
     error = None
     version = None         # 已下载版本号
     sha256 = None          # 已下载安装包的 sha256
@@ -224,6 +238,15 @@ def _set_update_state(**fields):
     with _update_lock:
         for key, value in fields.items():
             setattr(UpdateState, key, value)
+
+
+def _set_download_progress(done, total):
+    """写入下载进度：总大小未知时 progress 为 -1，但字节数仍要给出"""
+    _set_update_state(
+        progress=round(done * 100 / total, 1) if total else -1,
+        downloaded_bytes=done,
+        total_bytes=total or 0,
+    )
 
 
 # 最新 Release 信息进程内缓存（避免检查+下载重复请求触发 GitHub 限流）
@@ -326,6 +349,18 @@ def _update_manual_download_url(release=None):
         if url:
             return url
     return f'https://github.com/{GITHUB_REPO}/releases'
+
+
+def _release_asset_size(release):
+    """Release 中安装包的字节数（缺失 / atom 回退 / 非法值时返回 0）"""
+    for asset in (release or {}).get('assets') or []:
+        if asset.get('name') != UPDATE_ASSET_NAME:
+            continue
+        try:
+            return int(asset.get('size') or 0)
+        except (TypeError, ValueError):
+            return 0
+    return 0
 
 
 def _describe_update_failure(step, exc, manual_url):
@@ -551,12 +586,16 @@ def _download_update_worker():
                                 f'已下载 {done} 字节，超出上限 {UPDATE_MAX_BYTES} 字节')
                         f.write(chunk)
                         sha.update(chunk)
-                        UpdateState.progress = round(done * 100 / total, 1) if total else -1
+                        _set_download_progress(done, total)
+            if not total:
+                # 服务端未给 Content-Length：收尾时补 100%，让前端能进入"校验中"
+                _set_download_progress(done, done)
             return sha.hexdigest(), done
 
         actual_sha256, done = _call_with_retry(
             _download_once, '下载安装包',
-            on_retry=lambda: _set_update_state(progress=0))
+            on_retry=lambda: _set_update_state(
+                progress=0, downloaded_bytes=0, total_bytes=0))
 
         step = '校验安装包'
         if asset_size and done != asset_size:
@@ -574,6 +613,7 @@ def _download_update_worker():
         update_logger.info('更新包已就绪：v%s sha256=%s size=%s', version, expect_sha256, done)
         _set_update_state(
             status='downloaded', progress=100, error=None,
+            downloaded_bytes=done, total_bytes=done,
             version=version, sha256=expect_sha256, size=done)
     except Exception as exc:
         _remove_file(part)
@@ -5091,8 +5131,9 @@ def check_update():
     """
     检查 GitHub Releases 上的最新正式版。
     拉取最新 Release 的 tag 与发布说明，与本地 APP_VERSION 比较，
-    由前端决定如何提示（发现新版本弹窗 / 已是最新 toast）。
-    can_auto_update 标识当前环境是否支持自动替换安装包（Windows 打包模式）。
+    由前端右下角浮窗展示（发现新版本 / 已是最新 / 需手动下载）。
+    can_auto_update 标识当前环境是否支持自动替换安装包（Windows 打包模式），
+    auto_update_reason 给出不可自动更新的具体原因，asset_size 为安装包字节数。
     """
     if not GITHUB_REPO or '/' not in GITHUB_REPO:
         return jsonify({'error': '未配置更新源仓库（GITHUB_REPO）'}), 500
@@ -5113,6 +5154,7 @@ def check_update():
         update_logger.error('检查更新失败：%s', e)
         return jsonify({'error': f'检查更新失败，{detail}'}), 502
 
+    can_auto = can_auto_update()
     return jsonify({
         'current_version': APP_VERSION,
         'latest_version': latest_version,
@@ -5120,7 +5162,13 @@ def check_update():
         'release_url': data.get('html_url'),
         'release_notes': data.get('body') or '',
         'published_at': data.get('published_at'),
-        'can_auto_update': can_auto_update(),
+        'can_auto_update': can_auto,
+        # 自动更新不可用的原因（macos_manual / readonly_dir / source_run 等）；
+        # 可用时为 None，前端据此选择"立即更新 / 手动下载"等引导
+        'auto_update_reason': (None if can_auto
+                               else (auto_update_block_reason() or 'unsupported_platform')),
+        # 安装包字节数（atom 回退或缺少资产时为 0，前端据此展示体积提示）
+        'asset_size': _release_asset_size(data),
     })
 
 
@@ -5135,6 +5183,8 @@ def download_update():
             return jsonify({'ok': True})     # 已在下载/安装中，直接返回
         UpdateState.status = 'downloading'
         UpdateState.progress = 0
+        UpdateState.downloaded_bytes = 0
+        UpdateState.total_bytes = 0
         UpdateState.error = None
         UpdateState.version = None
         UpdateState.sha256 = None
@@ -5145,10 +5195,12 @@ def download_update():
 
 @app.route('/api/download_progress')
 def download_progress():
-    """查询更新包下载进度"""
+    """查询更新包下载进度（progress=-1 时总大小未知，但仍提供已下载字节数）"""
     return jsonify({
         'status': UpdateState.status,
         'progress': UpdateState.progress,
+        'downloaded_bytes': UpdateState.downloaded_bytes,
+        'total_bytes': UpdateState.total_bytes,
         'error': UpdateState.error,
     })
 

@@ -96,6 +96,9 @@
         .connected .status-dot { background: var(--success); }
         .disconnected .status-dot { background: var(--text-muted); }
         .version-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
             padding: 4px 12px;
             border-radius: 20px;
             font-size: 13px;
@@ -107,6 +110,17 @@
             transition: all .15s;
         }
         .version-badge:hover { background: var(--primary-light); color: var(--primary); }
+        /* 版本徽标上的更新状态点：第二入口，点开恢复浮窗 */
+        .version-status-dot {
+            width: 7px; height: 7px; border-radius: 50%;
+            background: var(--text-muted); flex: none;
+        }
+        .version-status-dot[hidden] { display: none; }
+        .version-status-dot[data-tone="progress"] { background: var(--secondary); animation: updateDotPulse 1.2s ease-in-out infinite; }
+        .version-status-dot[data-tone="warning"] { background: var(--warning); animation: updateDotPulse 1.2s ease-in-out infinite; }
+        .version-status-dot[data-tone="accent"] { background: var(--primary); }
+        .version-status-dot[data-tone="error"] { background: var(--error); }
+        .version-status-dot[data-tone="success"] { background: var(--success); }
 
         /* ---- 主布局 ---- */
         .main-layout {
@@ -626,28 +640,134 @@
         }
         .confirm-message b { color: var(--text); font-weight: 600; }
         .confirm-message .confirm-warn { color: var(--error); }
-        /* 更新提示弹窗：发布说明（纯文本渲染，可滚动） */
-        .confirm-message .update-notes {
-            max-height: 180px; overflow-y: auto;
-            margin-bottom: 10px; padding: 10px 12px;
-            background: var(--bg); border-radius: var(--radius-sm);
-            white-space: pre-wrap; word-break: break-word;
-            font-size: 12.5px; color: var(--text-secondary);
-            text-align: left;
+        /* ---- 自动更新浮窗（右下角，层级低于设置弹层 / 确认框，高于 header） ---- */
+        .update-widget {
+            position: fixed; right: 24px; bottom: 24px;
+            width: 320px; z-index: 900;
         }
-        .confirm-message .update-hint { font-size: 12.5px; color: var(--text-muted); }
-        /* 自动更新下载进度条 */
+        .update-widget[data-visible="false"] { display: none; }
+        .update-full, .update-capsule, .update-ball { display: none; }
+        .update-widget[data-tier="panel"] .update-full { display: block; }
+        .update-widget[data-tier="capsule"] .update-capsule { display: flex; }
+        .update-widget[data-tier="ball"] .update-ball { display: flex; }
+
+        .update-full {
+            background: var(--card-bg); border: 1px solid var(--border);
+            border-radius: var(--radius); box-shadow: var(--shadow-lg);
+            overflow: hidden; animation: updatePanelIn .18s ease;
+        }
+        @keyframes updatePanelIn {
+            from { opacity: 0; transform: translateY(6px); }
+            to { opacity: 1; transform: none; }
+        }
+        .update-head {
+            display: flex; align-items: center; gap: 8px;
+            padding: 10px 12px 0;
+        }
+        .update-dot {
+            width: 8px; height: 8px; border-radius: 50%;
+            background: var(--text-muted); flex: none;
+        }
+        .update-widget[data-tone="progress"] .update-dot { background: var(--secondary); animation: updateDotPulse 1.2s ease-in-out infinite; }
+        .update-widget[data-tone="warning"] .update-dot { background: var(--warning); animation: updateDotPulse 1.2s ease-in-out infinite; }
+        .update-widget[data-tone="accent"] .update-dot { background: var(--primary); }
+        .update-widget[data-tone="error"] .update-dot { background: var(--error); }
+        .update-widget[data-tone="success"] .update-dot { background: var(--success); }
+        @keyframes updateDotPulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: .35; }
+        }
+        .update-title {
+            flex: 1; min-width: 0;
+            font-size: 13px; font-weight: 600; color: var(--text);
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .update-icon-btn {
+            background: none; border: none; cursor: pointer;
+            color: var(--text-muted); font-size: 15px; line-height: 1;
+            padding: 2px 4px; border-radius: 4px; font-family: inherit;
+        }
+        .update-icon-btn:hover { color: var(--text); background: var(--border-light); }
+        .update-body { padding: 6px 12px 0; font-size: 12.5px; color: var(--text-secondary); }
+        .update-desc { line-height: 1.55; word-break: break-word; }
+        .update-meta { margin-top: 4px; font-size: 11.5px; color: var(--text-muted); }
+        .update-hint { margin-top: 6px; font-size: 11.5px; line-height: 1.5; color: var(--warning); }
         .update-progress-track {
-            height: 8px; border-radius: 4px;
+            height: 6px; border-radius: 3px;
             background: var(--border-light); overflow: hidden;
-            margin: 6px 0 10px;
+            margin: 8px 0 2px;
         }
         .update-progress-bar {
             height: 100%; width: 0;
-            background: var(--primary); border-radius: 4px;
+            background: var(--primary); border-radius: 3px;
             transition: width .3s ease;
         }
-        #update-progress-text { font-size: 12.5px; color: var(--text-muted); }
+        .update-progress-text { margin-top: 4px; font-size: 11.5px; color: var(--text-muted); }
+        /* 失败长文案：默认折叠 2 行，展开后内部滚动 */
+        .update-error-text {
+            line-height: 1.55; word-break: break-word;
+        }
+        .update-error-text.clamped {
+            display: -webkit-box; -webkit-box-orient: vertical;
+            -webkit-line-clamp: 2; overflow: hidden;
+        }
+        .update-error-text.expanded {
+            max-height: 160px; overflow-y: auto; padding-right: 2px;
+        }
+        .update-expand {
+            background: none; border: none; cursor: pointer;
+            padding: 2px 0 0; font-size: 11.5px; color: var(--secondary);
+            font-family: inherit;
+        }
+        .update-expand[hidden] { display: none; }
+        .update-actions {
+            display: flex; flex-wrap: wrap; gap: 6px;
+            padding: 10px 12px 12px;
+        }
+        .update-actions .btn { padding: 4px 10px; font-size: 12px; }
+
+        /* 40px 胶囊（高度 40，宽度随内容） */
+        .update-capsule {
+            align-items: center; gap: 8px;
+            height: 40px; padding: 0 12px 0 14px; margin-left: auto;
+            width: max-content; max-width: 100%;
+            background: var(--card-bg); border: 1px solid var(--border);
+            border-radius: 20px; box-shadow: var(--shadow-lg);
+            cursor: pointer; font-family: inherit; font-size: 12.5px;
+            color: var(--text-secondary); text-align: left;
+            animation: updatePanelIn .18s ease;
+        }
+        .update-capsule:hover { border-color: var(--primary); color: var(--text); }
+        .update-capsule-label {
+            max-width: 180px; overflow: hidden;
+            white-space: nowrap; text-overflow: ellipsis;
+        }
+        .update-capsule-shrink {
+            color: var(--text-muted); font-size: 13px;
+            padding: 0 2px; border-radius: 4px; cursor: pointer;
+        }
+        .update-capsule-shrink:hover { color: var(--primary); }
+
+        /* 40px 浮球 */
+        .update-ball {
+            width: 40px; height: 40px; border-radius: 50%;
+            margin-left: auto; align-items: center; justify-content: center;
+            background: var(--card-bg); border: 1px solid var(--border);
+            box-shadow: var(--shadow-lg); cursor: pointer;
+            animation: updatePanelIn .18s ease;
+        }
+        .update-ball:hover { border-color: var(--primary); }
+        .update-ball .update-dot { width: 10px; height: 10px; }
+
+        @media (max-width: 1024px) {
+            .update-widget { right: 16px; bottom: 16px; width: 304px; }
+        }
+        @media (max-width: 880px) {
+            /* 窄屏变贴底横条 */
+            .update-widget { left: 16px; right: 16px; bottom: 16px; width: auto; }
+            .update-widget[data-tier="capsule"],
+            .update-widget[data-tier="ball"] { left: auto; }
+        }
         .confirm-footer {
             padding: 20px 24px 24px;
             display: flex; gap: 10px;
@@ -866,7 +986,9 @@
             <span class="header-title">DashVector-Manager</span>
         </div>
         <div class="header-right">
-            <div id="version-badge" class="version-badge" title="打开设置查看版本与更新">v{{ app_version }}</div>
+            <div id="version-badge" class="version-badge" title="打开设置查看版本与更新">
+                <span id="version-text">v{{ app_version }}</span><span class="version-status-dot" id="version-status-dot" hidden></span>
+            </div>
             <button class="header-icon-btn" id="settings-btn" title="设置">⚙</button>
             <div id="connection-badge" class="connection-badge disconnected">
                 <span class="status-dot"></span>
@@ -1037,18 +1159,29 @@
     </div>
 </div>
 
-<!-- ==================== 自动更新进度弹窗 ==================== -->
-<div class="modal-overlay" id="update-modal">
-    <div class="modal confirm-modal">
-        <div class="confirm-body">
-            <div class="confirm-icon" style="background: var(--primary-light); color: var(--primary);">↓</div>
-            <div class="confirm-title" id="update-modal-title">正在下载更新</div>
-            <div class="confirm-message">
-                <div class="update-progress-track"><div class="update-progress-bar" id="update-progress-bar"></div></div>
-                <div id="update-progress-text">准备下载...</div>
-            </div>
+<!-- ==================== 自动更新浮窗（右下角，后台下载不阻塞交互） ==================== -->
+<div class="update-widget" id="update-widget" data-visible="false" data-tier="panel" data-phase="idle" data-tone="muted">
+    <!-- 完整浮窗 -->
+    <div class="update-full">
+        <div class="update-head">
+            <span class="update-dot"></span>
+            <span class="update-title" id="update-title">正在检查更新</span>
+            <button class="update-icon-btn" data-action="collapse" title="收起为胶囊">—</button>
+            <button class="update-icon-btn" data-action="close" title="关闭（下载不中断）">&times;</button>
         </div>
+        <div class="update-body" id="update-body"></div>
+        <div class="update-actions" id="update-actions"></div>
     </div>
+    <!-- 40px 胶囊 -->
+    <button class="update-capsule" data-action="restore" title="展开更新浮窗">
+        <span class="update-dot"></span>
+        <span class="update-capsule-label" id="update-capsule-text">更新</span>
+        <span class="update-capsule-shrink" data-action="ball" title="缩为浮球" role="button" tabindex="0">▾</span>
+    </button>
+    <!-- 40px 浮球 -->
+    <button class="update-ball" data-action="restore" title="展开更新浮窗">
+        <span class="update-dot"></span>
+    </button>
 </div>
 
 <!-- ==================== Toast & Loading ==================== -->
@@ -1060,6 +1193,8 @@
 
 <!-- 全局设置组件（资源基址判定见 head 内脚本，需在主脚本前加载完成） -->
 <script>document.write('<script src="' + (window.DVM_ASSET_BASE || '') + '/static/components/settings/settings.js"><\/script>');</script>
+<!-- 更新浮窗的纯状态推导（与后端字段解耦，可被 node 单测） -->
+<script>document.write('<script src="' + (window.DVM_ASSET_BASE || '') + '/static/components/update-panel/update-status.js"><\/script>');</script>
 
 <script>
 // ================================================================
@@ -1285,127 +1420,591 @@ DVMSettings.init({
 document.getElementById('settings-btn').onclick = () => DVMSettings.open('appearance');
 
 // ================================================================
-//  版本检查与更新提示（更新源：GitHub Releases，见后端 /api/check_update）
+//  版本检查与自动更新浮窗（更新源：GitHub Releases，见后端 /api/check_update）
+//  后台执行：不抢焦点、不加遮罩、不阻塞任何交互；轮询独立于页面渲染
 // ================================================================
 const ignoreUpdateKey = v => `IgnoreUpdateVersion_${v}`;
+const UPDATE_LATER_KEY = 'UpdateLater';
+const UPDATE_POLL_INTERVAL = 500;        // 下载进度轮询间隔（ms）
+const UPDATE_LATEST_HIDE_DELAY = 4000;   // "已是最新"短暂停留后自动收起
 
-async function checkUpdate(manual = false) {
-    let data;
-    try {
-        data = await apiCall('GET', '/api/check_update');
-    } catch (e) {
-        // 自动检查静默失败，手动检查才提示错误
-        if (manual) showToast(e.message, 'error');
-        return;
+const UpdatePanel = (() => {
+    const Status = window.DVMUpdateStatus || {};
+    const TONE = {
+        checking: 'progress',
+        latest: 'success',
+        available: 'accent',
+        manual: 'accent',
+        downloading: 'progress',
+        retrying: 'warning',
+        verifying: 'progress',
+        awaiting_restart: 'accent',
+        error: 'error',
+    };
+    const ERROR_TITLE = {
+        network: '网络超时，更新失败',
+        rate_limit: '请求被限流，更新失败',
+        checksum: '校验不通过，更新失败',
+        readonly: '无法自动更新（目录只读）',
+    };
+
+    const view = {
+        check: null,          // 最近一次 /api/check_update 返回
+        progress: null,       // 最近一次 /api/download_progress 返回
+        previousProgress: 0,  // 本轮进度峰值，用于识别"进度回落 = 重试中"
+        checking: false,
+        hidden: false,        // 用户关闭浮窗（下载继续，仅隐藏）
+        silenced: false,      // "稍后 / 忽略"后的静默，不点亮徽标状态点
+        tier: 'panel',        // panel / capsule / ball
+        failedFrom: null,     // check / download，决定"重试"动作
+        errorExpanded: false,
+    };
+
+    let widget = null;
+    let current = { phase: 'idle' };
+    let lastSignature = '';
+    let lastPhase = 'idle';
+    let pollTimer = null;
+    let hideTimer = null;
+
+    const byId = id => document.getElementById(id);
+
+    function formatBytes(bytes) {
+        const value = Number(bytes);
+        if (!Number.isFinite(value) || value <= 0) return '';
+        const units = ['B', 'KB', 'MB', 'GB'];
+        let index = 0;
+        let size = value;
+        while (size >= 1024 && index < units.length - 1) {
+            size /= 1024;
+            index += 1;
+        }
+        const text = index === 0 ? String(Math.round(size)) : size.toFixed(size >= 10 ? 0 : 1);
+        return `${text} ${units[index]}`;
     }
 
-    if (!data.has_update) {
-        if (manual) showToast(`当前已是最新版本 (v${data.latest_version})`, 'success');
-        return;
+    function releaseUrl() {
+        return (view.check && view.check.release_url) ||
+            'https://github.com/dqget/DashVector-Manager/releases';
     }
 
-    promptUpdateFlow(data, manual);
-}
+    function snoozeRecord() {
+        try {
+            const raw = localStorage.getItem(UPDATE_LATER_KEY);
+            if (!raw) return null;
+            const record = JSON.parse(raw);
+            return record && record.until ? record : null;
+        } catch (e) {
+            return null;
+        }
+    }
 
-// 发现新版本的引导流程（确认弹窗 + 更新/忽略），供启动自动检查与设置页共用
-async function promptUpdateFlow(data, manual = false) {
-    // 该版本已被用户忽略：自动检查不再打扰，手动检查仍会提示
-    if (!manual && localStorage.getItem(ignoreUpdateKey(data.latest_version))) return;
+    function isSnoozed(data) {
+        const record = snoozeRecord();
+        return !!(record && record.version === data.latest_version &&
+            Date.now() < Number(record.until));
+    }
 
-    const canAuto = !!data.can_auto_update;
-    const notes = escapeHtml(data.release_notes || '').trim();
-    // 版本号来自远端 tag，进入 innerHTML 前统一转义
-    const latest = escapeHtml(data.latest_version || '');
-    const current = escapeHtml(data.current_version || '');
-    const message =
-        (notes ? `<div class="update-notes">${notes}</div>` : '') +
-        `当前 v${current} → 最新 v${latest}。` +
-        `<div class="update-hint">${canAuto
-            ? '点击"立即更新"将自动下载并替换安装包，完成后自动重启应用。'
-            : '点击"前往下载"打开 Release 页面，下载新版本后替换安装。'}</div>`;
+    function isIgnored(data) {
+        return !!localStorage.getItem(ignoreUpdateKey(data.latest_version));
+    }
 
-    const ok = await showConfirm({
-        title: `发现新版本：v${latest}`,
-        message,
-        confirmText: canAuto ? '立即更新' : '前往下载',
-        cancelText: '忽略该版本',
-        danger: false,
-        icon: '↑',
-    });
+    /** 纯推导：后端字段 -> 展示状态（逻辑见 static/components/update-panel/update-status.js） */
+    function derive() {
+        if (typeof Status.deriveUpdateState !== 'function') return { phase: 'idle' };
+        return Status.deriveUpdateState({
+            checking: view.checking,
+            check: view.check,
+            progress: view.progress,
+            previousProgress: view.previousProgress,
+        });
+    }
 
-    if (ok) {
-        if (canAuto) {
-            performAutoUpdate(data);
+    function defaultErrorText(kind) {
+        if (kind === 'readonly') {
+            return '安装目录不可写，无法自动替换安装包。请手动下载新版本后覆盖安装，或将应用移动到有写入权限的目录。';
+        }
+        if (kind === 'rate_limit') {
+            return 'GitHub 请求过于频繁（403 限流），请稍后重试，也可手动下载新版本。';
+        }
+        if (kind === 'checksum') {
+            return '安装包校验不通过，已中止更新。请重试，或前往 Release 页手动下载。';
+        }
+        return '网络连接异常或超时，请检查网络或代理后重试，也可手动下载新版本。';
+    }
+
+    function titleOf(state) {
+        switch (state.phase) {
+            case 'checking': return '正在检查更新';
+            case 'latest': return '已是最新版本';
+            case 'available': return state.manualOnly
+                ? `发现新版本 v${state.latestVersion}（需手动下载）`
+                : `发现新版本 v${state.latestVersion}`;
+            case 'manual': return `macOS 需手动下载 v${state.latestVersion}`;
+            case 'downloading': return '正在下载新版本';
+            case 'retrying': return '下载中断，正在重试';
+            case 'verifying': return '正在校验安装包';
+            case 'awaiting_restart': return '新版本已就绪';
+            case 'error': return ERROR_TITLE[state.errorKind] || '更新失败';
+            default: return '';
+        }
+    }
+
+    function capsuleText(state) {
+        switch (state.phase) {
+            case 'checking': return '检查更新';
+            case 'latest': return '已是最新';
+            case 'available': return `v${state.latestVersion} 可用`;
+            case 'manual': return `v${state.latestVersion} 需手动下载`;
+            case 'downloading':
+                return state.percent === null ? '下载中' : `下载 ${Math.floor(state.percent)}%`;
+            case 'retrying': return '重试中';
+            case 'verifying': return '校验中';
+            case 'awaiting_restart': return '待重启';
+            case 'error': return '更新失败';
+            default: return '';
+        }
+    }
+
+    function progressHtml() {
+        return '<div class="update-progress-track"><div class="update-progress-bar" id="update-progress-bar"></div></div>' +
+            '<div class="update-progress-text" id="update-progress-text"></div>';
+    }
+
+    function bodyHtml(state) {
+        const currentVersion = escapeHtml(state.currentVersion || '');
+        const latestVersion = escapeHtml(state.latestVersion || '');
+        const size = formatBytes(view.check && view.check.asset_size);
+        const sizeMeta = size ? `安装包 ${escapeHtml(size)}` : '';
+        switch (state.phase) {
+            case 'checking':
+                return '<div class="update-desc">正在从 GitHub 获取最新版本…</div>';
+            case 'latest':
+                return `<div class="update-desc">当前 v${currentVersion} 已是最新版本。</div>`;
+            case 'available': {
+                const meta = [sizeMeta, state.manualOnly ? '当前环境需手动下载安装' : '']
+                    .filter(Boolean).join(' · ');
+                return `<div class="update-desc">当前 v${currentVersion} → 新版本 v${latestVersion}</div>` +
+                    (meta ? `<div class="update-meta">${escapeHtml(meta)}</div>` : '');
+            }
+            case 'manual':
+                return `<div class="update-desc">当前 v${currentVersion} → 新版本 v${latestVersion}。` +
+                    'macOS 暂不支持自动替换安装包，请下载后手动安装。</div>' +
+                    (sizeMeta ? `<div class="update-meta">${sizeMeta}</div>` : '');
+            case 'downloading':
+                return `<div class="update-desc">正在下载新版本 v${latestVersion}…</div>` + progressHtml();
+            case 'retrying':
+                return '<div class="update-desc">下载中断，正在自动重试…</div>' + progressHtml();
+            case 'verifying':
+                return '<div class="update-desc">下载完成，正在校验安装包完整性…</div>' + progressHtml();
+            case 'awaiting_restart':
+                return `<div class="update-desc">v${latestVersion} 已下载并通过校验，重启应用后生效。</div>` +
+                    '<div class="update-hint">请先重启完成安装：关闭应用窗口会中断安装，' +
+                    '已下载的安装包不会保留到下次启动。</div>';
+            case 'error': {
+                const text = state.error || defaultErrorText(state.errorKind);
+                return `<div class="update-error-text clamped" id="update-error-text">${escapeHtml(text)}</div>` +
+                    '<button class="update-expand" id="update-expand" data-action="expand-error" hidden>展开</button>' +
+                    (state.errorKind === 'readonly'
+                        ? '<div class="update-hint">把应用移动到有写入权限的目录后重试，或手动下载覆盖安装。</div>'
+                        : '');
+            }
+            default:
+                return '';
+        }
+    }
+
+    function actionsHtml(state) {
+        const button = (action, label, cls) =>
+            `<button class="btn ${cls}" data-action="${action}">${label}</button>`;
+        switch (state.phase) {
+            case 'available':
+                return (state.manualOnly
+                    ? button('open', '前往下载', 'btn-primary')
+                    : button('download', '立即更新', 'btn-primary')) +
+                    button('later', '稍后', 'btn-secondary') +
+                    button('ignore', '忽略此版本', 'btn-ghost');
+            case 'manual':
+                return button('open', '前往下载', 'btn-primary') +
+                    button('later', '稍后', 'btn-secondary') +
+                    button('ignore', '忽略此版本', 'btn-ghost');
+            case 'error':
+                return (state.errorKind === 'readonly'
+                    ? ''
+                    : button('retry', '重试', 'btn-secondary')) +
+                    button('open', '手动下载', 'btn-primary') +
+                    button('close', '关闭', 'btn-ghost');
+            case 'awaiting_restart':
+                // 不提供"下次启动再装"：关闭窗口会清掉已下载的 .new
+                return button('apply', '立即重启', 'btn-primary');
+            default:
+                return '';
+        }
+    }
+
+    function updateDynamic(state) {
+        if (state.phase !== 'downloading' && state.phase !== 'retrying' && state.phase !== 'verifying') {
+            return;
+        }
+        const bar = byId('update-progress-bar');
+        const text = byId('update-progress-text');
+        if (!bar || !text) return;
+        const percent = state.phase === 'verifying' ? 100 : state.percent;
+        bar.style.width = (percent === null ? 0 : Math.max(0, Math.min(100, percent))) + '%';
+        if (state.phase === 'verifying') {
+            text.textContent = '下载完成，正在校验完整性…';
+            return;
+        }
+        const downloaded = formatBytes(state.downloadedBytes);
+        if (percent === null) {
+            text.textContent = downloaded ? `已下载 ${downloaded}` : '正在接收数据…';
+            return;
+        }
+        const total = formatBytes(state.totalBytes);
+        text.textContent = total
+            ? `${Math.floor(percent)}% · ${downloaded} / ${total}`
+            : `${Math.floor(percent)}% · 已下载 ${downloaded || '0 B'}`;
+    }
+
+    function rebuild(state) {
+        byId('update-title').textContent = titleOf(state);
+        byId('update-body').innerHTML = bodyHtml(state);
+        byId('update-actions').innerHTML = actionsHtml(state);
+
+        const errorEl = byId('update-error-text');
+        if (errorEl) {
+            errorEl.classList.toggle('expanded', view.errorExpanded);
+            errorEl.classList.toggle('clamped', !view.errorExpanded);
+            const toggle = byId('update-expand');
+            if (toggle) {
+                toggle.textContent = view.errorExpanded ? '收起' : '展开';
+                toggle.hidden = !view.errorExpanded &&
+                    errorEl.scrollHeight <= errorEl.clientHeight + 1;
+            }
+        }
+        updateDynamic(state);
+    }
+
+    function renderBadge(state) {
+        const dot = byId('version-status-dot');
+        if (!dot) return;
+        const passive = state.phase === 'available' || state.phase === 'manual';
+        const show = state.phase !== 'idle' && state.phase !== 'latest' &&
+            !(view.silenced && passive);
+        dot.hidden = !show;
+        if (show) dot.dataset.tone = TONE[state.phase] || 'muted';
+        else delete dot.dataset.tone;
+    }
+
+    function render() {
+        if (!widget) return;
+        const state = derive();
+        current = state;
+        const active = state.phase && state.phase !== 'idle';
+        widget.dataset.visible = (active && !view.hidden) ? 'true' : 'false';
+        widget.dataset.tier = view.tier;
+        widget.dataset.phase = state.phase || 'idle';
+        widget.dataset.tone = TONE[state.phase] || 'muted';
+        renderBadge(state);
+        if (!active) return;
+
+        const signature = [
+            state.phase, state.latestVersion, state.currentVersion,
+            state.errorKind, state.error, state.manualOnly,
+        ].join('\u0001');
+        if (signature !== lastSignature) {
+            lastSignature = signature;
+            view.errorExpanded = false;
+            rebuild(state);
         } else {
-            // pywebview 窗口内 window.open 不可靠，走后端用系统浏览器打开
-            apiCall('POST', '/api/open_url', { url: data.release_url })
-                .catch(e => showToast(e.message, 'error'));
+            updateDynamic(state);
         }
-    } else if (ok === false) {
-        // 只有点"忽略该版本"才写忽略标记；Esc / 点遮罩（null）仅关闭弹窗
-        localStorage.setItem(ignoreUpdateKey(data.latest_version), '1');
-        if (manual) showToast(`已忽略 v${data.latest_version}，可在设置的「关于」页重新检查`, 'info');
-    }
-}
+        byId('update-capsule-text').textContent = capsuleText(state);
 
-// 自动更新流程：后台下载（轮询进度）→ 替换安装包 → 应用重启
-async function performAutoUpdate(data) {
-    const bar = document.getElementById('update-progress-bar');
-    const text = document.getElementById('update-progress-text');
-    document.getElementById('update-modal-title').textContent = `正在更新到 v${data.latest_version}`;
-    bar.style.width = '0%';
-    text.textContent = '正在下载安装包...';
-    showModal('update-modal');
-
-    try {
-        await apiCall('POST', '/api/download_update');
-
-        // 轮询下载进度（最长等待 15 分钟）
-        const deadline = Date.now() + 15 * 60 * 1000;
-        let downloaded = false;
-        while (Date.now() < deadline) {
-            await new Promise(r => setTimeout(r, 400));
-            const p = await apiCall('GET', '/api/download_progress');
-            if (p.status === 'error') throw new Error(p.error || '下载失败');
-            if (p.status === 'downloaded') { downloaded = true; break; }
-            const pct = p.progress >= 0 ? Math.round(p.progress) : 0;
-            bar.style.width = pct + '%';
-            text.textContent = p.progress >= 0 ? `正在下载安装包 ${pct}%` : '正在下载安装包...';
+        if (state.phase === 'latest') {
+            if (lastPhase !== 'latest') scheduleHide();
+        } else if (hideTimer) {
+            clearTimeout(hideTimer);
+            hideTimer = null;
         }
-        // 超时不一定代表下载完成，必须确认状态后才能替换安装包
-        if (!downloaded) throw new Error('下载超时，请重试');
-
-        bar.style.width = '100%';
-        text.textContent = '下载完成，正在替换安装包...';
-        await apiCall('POST', '/api/apply_update');
-        text.textContent = '更新完成，应用即将重启...';
-        // 后端进程退出后窗口会自动关闭；万一未退出则提示手动处理
-        setTimeout(() => {
-            hideModal('update-modal');
-            showToast('应用似乎未能自动重启，请手动启动 DashVector-Manager', 'warning');
-        }, 10000);
-    } catch (e) {
-        hideModal('update-modal');
-        showToast(`自动更新失败：${e.message}。请前往 Release 页手动下载`, 'error');
+        lastPhase = state.phase;
     }
-}
+
+    function scheduleHide() {
+        clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => {
+            hideTimer = null;
+            if (current.phase === 'latest') hide();
+        }, UPDATE_LATEST_HIDE_DELAY);
+    }
+
+    function hide() {
+        view.hidden = true;
+        render();
+    }
+
+    function restore() {
+        if (current.phase === 'idle') return false;
+        view.hidden = false;
+        view.silenced = false;
+        view.tier = 'panel';
+        clearTimeout(hideTimer);
+        hideTimer = null;
+        render();
+        return true;
+    }
+
+    /* -------- 后台下载与轮询（模块级定时器，与 tab / 集合切换无关） -------- */
+
+    function startPolling() {
+        if (pollTimer) return;
+        pollTimer = setInterval(pollOnce, UPDATE_POLL_INTERVAL);
+    }
+
+    function stopPolling() {
+        if (!pollTimer) return;
+        clearInterval(pollTimer);
+        pollTimer = null;
+    }
+
+    async function pollOnce() {
+        let data;
+        try {
+            data = await apiCall('GET', '/api/download_progress');
+        } catch (e) {
+            return;      // 本地服务瞬时不可用：保持当前状态，下一轮继续
+        }
+        if (data.status === 'downloading') {
+            const percent = Number(data.progress);
+            if (Number.isFinite(percent) && percent >= 0) {
+                const peak = Number(view.previousProgress);
+                view.previousProgress = Number.isFinite(peak) && peak >= 0
+                    ? Math.max(peak, percent) : percent;
+            }
+        }
+        view.progress = data;
+        if (data.status === 'error') view.failedFrom = 'download';
+        if (data.status !== 'downloading') stopPolling();
+        render();
+    }
+
+    async function syncExisting() {
+        // 页面重新加载或从设置返回时，接上仍在进行的后台下载
+        try {
+            const data = await apiCall('GET', '/api/download_progress');
+            if (!data || !['downloading', 'downloaded', 'applying', 'error'].includes(data.status)) {
+                return;
+            }
+            view.progress = data;
+            if (data.status === 'downloading') {
+                view.previousProgress = Number(data.progress) >= 0 ? Number(data.progress) : 0;
+                startPolling();
+            }
+            render();
+        } catch (e) {
+            /* 静默：更新检查不影响主流程 */
+        }
+    }
+
+    async function startDownload() {
+        if (!view.check) return;
+        view.progress = {
+            status: 'downloading', progress: 0,
+            downloaded_bytes: 0, total_bytes: 0, error: null,
+        };
+        view.previousProgress = 0;
+        view.hidden = false;
+        view.silenced = false;
+        view.tier = 'panel';
+        view.failedFrom = 'download';
+        render();
+        try {
+            await apiCall('POST', '/api/download_update');
+        } catch (e) {
+            view.progress = {
+                status: 'error', error: e.message || String(e),
+                downloaded_bytes: 0, total_bytes: 0,
+            };
+            render();
+            return;
+        }
+        startPolling();
+    }
+
+    async function applyNow() {
+        try {
+            await apiCall('POST', '/api/apply_update');
+            view.progress = { status: 'applying', progress: 100 };
+            render();
+        } catch (e) {
+            view.progress = { status: 'error', error: e.message || String(e) };
+            view.failedFrom = 'download';
+            render();
+        }
+    }
+
+    function openManual() {
+        const url = releaseUrl();
+        apiCall('POST', '/api/open_url', { url })
+            .then(() => showToast('已在系统浏览器中打开下载页', 'success'))
+            .catch(e => showToast(`打开失败：${e.message}。可手动访问 ${url}`, 'error'));
+    }
+
+    function later() {
+        const version = (view.check && view.check.latest_version) || '';
+        try {
+            localStorage.setItem(UPDATE_LATER_KEY, JSON.stringify({
+                version: version,
+                until: Date.now() + 24 * 60 * 60 * 1000,
+            }));
+        } catch (e) { /* localStorage 不可用时只隐藏本次 */ }
+        view.silenced = true;
+        hide();
+        showToast('已改为 24 小时后再提醒', 'info');
+    }
+
+    function ignore() {
+        const version = view.check && view.check.latest_version;
+        if (version) {
+            localStorage.setItem(ignoreUpdateKey(version), '1');
+            showToast(`已忽略 v${version}，可在设置的「关于」页重新检查`, 'info');
+        }
+        view.silenced = true;
+        hide();
+    }
+
+    async function retry() {
+        if (view.failedFrom === 'download' || (view.progress && view.progress.status === 'error')) {
+            view.progress = null;
+            await startDownload();
+        } else {
+            await check(true);
+        }
+    }
+
+    function handleAction(action) {
+        switch (action) {
+            case 'collapse': view.tier = 'capsule'; render(); break;
+            case 'ball': view.tier = 'ball'; render(); break;
+            case 'restore': restore(); break;
+            case 'close': hide(); break;
+            case 'download': startDownload(); break;
+            case 'retry': retry(); break;
+            case 'later': later(); break;
+            case 'ignore': ignore(); break;
+            case 'open': openManual(); break;
+            case 'apply': applyNow(); break;
+            case 'expand-error':
+                view.errorExpanded = !view.errorExpanded;
+                rebuild(current);
+                break;
+            default: break;
+        }
+    }
+
+    async function check(manual) {
+        if (view.checking) return;
+        // 下载 / 待重启期间，自动检查不覆盖当前进度
+        if (!manual && view.progress &&
+            ['downloading', 'downloaded', 'applying'].includes(view.progress.status)) {
+            return;
+        }
+        view.checking = true;
+        view.failedFrom = 'check';
+        if (manual) {
+            view.hidden = false;
+            view.silenced = false;
+            view.tier = 'panel';
+        }
+        render();
+        let data;
+        try {
+            data = await apiCall('GET', '/api/check_update');
+        } catch (e) {
+            view.checking = false;
+            if (manual) {
+                view.check = { error: e.message || String(e), has_update: false };
+                view.hidden = false;
+            } else {
+                view.check = null;      // 自动检查失败静默，不打扰首页操作
+                view.hidden = true;
+            }
+            render();
+            return;
+        }
+        view.checking = false;
+        view.check = data;
+        view.progress = null;
+        view.previousProgress = 0;
+        if (data.has_update) {
+            view.silenced = !manual && (isIgnored(data) || isSnoozed(data));
+            view.hidden = view.silenced;
+        } else {
+            view.hidden = false;        // 已是最新：短暂展示后自动收起
+        }
+        render();
+    }
+
+    /** 设置页"去更新"与启动检查共用：直接展示已有检查结果 */
+    function offer(data, manual = false) {
+        if (!data) return;
+        view.check = data;
+        view.checking = false;
+        view.progress = null;
+        view.previousProgress = 0;
+        view.hidden = false;
+        view.silenced = false;
+        view.tier = 'panel';
+        render();
+    }
+
+    function init() {
+        widget = byId('update-widget');
+        if (!widget) return;
+        widget.addEventListener('click', e => {
+            const target = e.target.closest('[data-action]');
+            if (!target || !widget.contains(target)) return;
+            handleAction(target.dataset.action);
+        });
+        // 胶囊内的收缩按钮是 span，补上键盘可达性
+        widget.addEventListener('keydown', e => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            if (e.target.tagName === 'BUTTON') return;
+            const target = e.target.closest('[data-action]');
+            if (!target) return;
+            e.preventDefault();
+            handleAction(target.dataset.action);
+        });
+        render();
+        syncExisting();
+    }
+
+    return { init, check, offer, restore };
+})();
+
+// 兼容设置页与启动时的调用入口
+function checkUpdate(manual = false) { return UpdatePanel.check(manual); }
+function promptUpdateFlow(data, manual = false) { return UpdatePanel.offer(data, manual); }
 
 function initVersionBadge() {
     const badge = document.getElementById('version-badge');
+    const text = document.getElementById('version-text') || badge;
     const applyVersion = v => {
-        badge.textContent = 'v' + v;
+        text.textContent = 'v' + v;
         state.appVersion = v;
     };
     // 静态预览场景下 Jinja 未渲染（占位符原样显示），回退为接口获取
-    if (badge.textContent.includes('{' + '{')) {
+    if (text.textContent.includes('{' + '{')) {
         apiCall('GET', '/api/version')
             .then(d => applyVersion(d.version))
             .catch(() => {});
     } else {
-        state.appVersion = badge.textContent.replace(/^v/, '');
+        state.appVersion = text.textContent.replace(/^v/, '');
     }
-    // 版本徽标与齿轮均为设置入口（关于页含检查更新）
-    badge.onclick = () => DVMSettings.open('about');
+    // 徽标是浮窗的第二入口：有更新状态时恢复浮窗，否则打开设置-关于页
+    badge.onclick = () => {
+        if (!UpdatePanel.restore()) DVMSettings.open('about');
+    };
 }
 
 // ================================================================
@@ -5307,10 +5906,11 @@ function init() {
     // 加载本地 Embedding 模型列表（全局配置，不依赖连接）
     loadEmbeddingModels();
 
-    // 版本徽标（点击打开设置-关于页）
+    // 版本徽标（有更新状态时恢复右下角浮窗，否则打开设置-关于页）
     initVersionBadge();
-    // 启动 2 秒后静默检查更新（自动检查失败/无更新不打扰用户）
-    setTimeout(() => checkUpdate(false), 2000);
+    // 更新浮窗：先接上可能仍在进行的后台下载，再延迟静默检查
+    UpdatePanel.init();
+    setTimeout(() => UpdatePanel.check(false), 2000);
 }
 
 document.addEventListener('DOMContentLoaded', init);
