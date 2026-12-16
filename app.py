@@ -116,6 +116,18 @@ UPDATE_CHECKSUMS_MAX_BYTES = 64 * 1024      # 校验清单大小上限
 UPDATE_TAG_PATTERN = re.compile(r'^[A-Za-z0-9._-]+$')
 UPDATE_CLIENT_HEADER = 'X-DVM-Client'       # 自定义头：触发预检，挡掉跨站提交
 
+# 网络超时（秒）：连接超时与读取超时分开设置。
+# 国内直连 GitHub 时建连与首包延迟波动很大，元数据请求需要明显宽于旧版单值超时；
+# 安装包体积大、链路长，读取超时再放宽。集中在此便于按网络状况调整。
+UPDATE_CONNECT_TIMEOUT = 10
+UPDATE_METADATA_TIMEOUT = (UPDATE_CONNECT_TIMEOUT, 30)    # (连接, 读取)：版本检查 / SHA256SUMS
+UPDATE_DOWNLOAD_TIMEOUT = (UPDATE_CONNECT_TIMEOUT, 180)   # (连接, 读取)：安装包下载
+
+# 瞬时错误重试：仅超时 / 连接失败 / HTTP 5xx 重试；4xx 与校验失败一律不重试。
+# 最多重试 3 次（首次请求之外），退避 1s/2s/4s，避免无休止重试放大限流。
+UPDATE_RETRY_ATTEMPTS = 3
+UPDATE_RETRY_BACKOFF = (1.0, 2.0, 4.0)
+
 # 下载地址只允许 HTTPS + 固定主机；重定向逐跳复用同一校验
 # release-assets.githubusercontent.com：GitHub 已把 Release 资产 302 到该主机
 # （SHA256SUMS 与 exe 都先 302 到这里再返回内容），缺少它会让更新在取清单时即被拒绝
@@ -133,6 +145,15 @@ _update_lock = threading.RLock()
 
 class UpdateError(RuntimeError):
     """更新流程中的可预期错误（校验失败、来源不可信等）"""
+
+
+class UpdateRequestError(UpdateError):
+    """网络请求最终失败：保留地址与原始异常，供上层区分超时 / 限流等文案"""
+
+    def __init__(self, url, cause):
+        self.url = url
+        self.cause = cause
+        super().__init__(f'请求 {url} 失败：{cause}')
 
 
 def parse_version(version_str):
@@ -244,11 +265,86 @@ _UPDATE_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
 
 
 def _open_update_url(url, timeout, headers=None):
-    """带 URL 校验的下载请求入口（测试可 monkeypatch）"""
+    """带 URL 校验的下载请求入口（测试可 monkeypatch）。
+
+    timeout 支持 ``(连接超时, 读取超时)`` 元组，由 urllib/socket 原生区分。
+    """
     _validate_update_url(url)
     req = urllib.request.Request(
         url, headers=headers or {'User-Agent': 'DashVector-Manager'})
     return _UPDATE_OPENER.open(req, timeout=timeout)
+
+
+def _is_transient_update_error(exc):
+    """仅把这些错误视为可重试的瞬时故障；4xx、校验失败等一律不重试。"""
+    if isinstance(exc, urllib.error.HTTPError):
+        return 500 <= exc.code < 600
+    if isinstance(exc, (socket.timeout, TimeoutError, ConnectionError)):
+        return True
+    if isinstance(exc, urllib.error.URLError):
+        return True
+    return False
+
+
+def _retry_delay(attempt):
+    """第 attempt 次失败后的退避秒数（1s/2s/4s...，用尽后保持最后一档）"""
+    backoff = UPDATE_RETRY_BACKOFF
+    if not backoff:
+        return 0
+    return backoff[min(attempt - 1, len(backoff) - 1)]
+
+
+def _call_with_retry(operation, description, on_retry=None):
+    """
+    执行一次网络操作，对瞬时错误按指数退避有限重试。
+    operation 无参、返回结果或抛异常；on_retry 在每次重试前调用（如清理半截文件）。
+    UpdateError（含 URL / 重定向被拒）与 4xx 不计入重试，直接上抛。
+    """
+    retries = max(0, int(UPDATE_RETRY_ATTEMPTS))
+    total = retries + 1
+    for attempt in range(1, total + 1):
+        try:
+            return operation()
+        except UpdateError:
+            raise
+        except Exception as exc:
+            if attempt >= total or not _is_transient_update_error(exc):
+                raise
+            delay = _retry_delay(attempt)
+            update_logger.warning(
+                '%s失败（第 %d/%d 次，%s），%.1f 秒后重试',
+                description, attempt, total, exc, delay)
+            if on_retry is not None:
+                on_retry()
+            time.sleep(delay)
+
+
+def _update_manual_download_url(release=None):
+    """手动下载入口：优先 Release 页面，取不到则退回仓库 Releases 列表"""
+    if release:
+        url = release.get('html_url')
+        if url:
+            return url
+    return f'https://github.com/{GITHUB_REPO}/releases'
+
+
+def _describe_update_failure(step, exc, manual_url):
+    """把异常翻译成用户可区分的文案；重试细节只写日志，不进入用户文案。"""
+    cause = exc.cause if isinstance(exc, UpdateRequestError) else exc
+    network_hint = f'请检查网络或代理后重试，也可手动下载：{manual_url}'
+    if isinstance(cause, urllib.error.HTTPError):
+        if cause.code == 403:
+            return (f'{step}失败：GitHub 返回 403（请求过于频繁，已触发限流），'
+                    f'请稍后重试；也可手动下载：{manual_url}')
+        if cause.code == 404:
+            return f'{step}失败：下载地址不存在（HTTP 404）：{cause.url}'
+        if 500 <= cause.code < 600:
+            return (f'{step}失败：GitHub 服务暂时不可用（HTTP {cause.code}），'
+                    f'{network_hint}')
+        return f'{step}失败：请求被拒绝（HTTP {cause.code}）：{cause.url}'
+    if _is_transient_update_error(cause):
+        return f'{step}失败：网络连接异常或超时（{cause}），{network_hint}'
+    return f'{step}失败：{exc}'
 
 
 def fetch_latest_release():
@@ -265,11 +361,15 @@ def fetch_latest_release():
         'User-Agent': 'DashVector-Manager',
         'Accept': 'application/vnd.github+json',
     }
-    try:
+
+    def _fetch_from_api():
         with _open_update_url(
                 f'https://api.github.com/repos/{GITHUB_REPO}/releases/latest',
-                timeout=8, headers=headers) as resp:
-            data = json.loads(resp.read().decode('utf-8'))
+                timeout=UPDATE_METADATA_TIMEOUT, headers=headers) as resp:
+            return json.loads(resp.read().decode('utf-8'))
+
+    try:
+        data = _call_with_retry(_fetch_from_api, '获取最新版本信息')
     except urllib.error.HTTPError as e:
         if e.code != 403:
             raise
@@ -282,9 +382,14 @@ def fetch_latest_release():
 
 def _fetch_latest_release_from_atom():
     """解析 releases.atom 订阅源，返回与 API 结构兼容的最小 Release 字典"""
-    with _open_update_url(
-            f'https://github.com/{GITHUB_REPO}/releases.atom', timeout=8) as resp:
-        root = ET.fromstring(resp.read().decode('utf-8'))
+
+    def _fetch_atom():
+        with _open_update_url(
+                f'https://github.com/{GITHUB_REPO}/releases.atom',
+                timeout=UPDATE_METADATA_TIMEOUT) as resp:
+            return ET.fromstring(resp.read().decode('utf-8'))
+
+    root = _call_with_retry(_fetch_atom, '获取版本订阅源')
     ns = {'a': 'http://www.w3.org/2005/Atom'}
     entry = root.find('a:entry', ns)
     if entry is None:
@@ -342,15 +447,19 @@ def _read_checksums(release, tag):
     else:
         # atom 回退不含资产信息：按固定命名规则拼地址，哈希仍从 SHA256SUMS 取
         url = f'https://github.com/{GITHUB_REPO}/releases/download/{tag}/{UPDATE_CHECKSUMS_NAME}'
-    try:
-        with _open_update_url(url, timeout=15) as resp:
+    def _fetch_checksums():
+        with _open_update_url(url, timeout=UPDATE_METADATA_TIMEOUT) as resp:
             raw = resp.read(UPDATE_CHECKSUMS_MAX_BYTES + 1)
+        if len(raw) > UPDATE_CHECKSUMS_MAX_BYTES:
+            raise UpdateError('校验清单异常（超出大小上限）')
+        return raw
+
+    try:
+        raw = _call_with_retry(_fetch_checksums, f'获取 {UPDATE_CHECKSUMS_NAME} 校验清单')
     except UpdateError:
-        raise           # URL / 重定向被拒：原始报文已带主机与白名单信息
+        raise           # URL / 重定向被拒 / 清单异常：原始报文已带主机与白名单信息
     except Exception as exc:
-        raise UpdateError(f'请求 {url} 失败：{exc}') from exc
-    if len(raw) > UPDATE_CHECKSUMS_MAX_BYTES:
-        raise UpdateError('校验清单异常（超出大小上限）')
+        raise UpdateRequestError(url, exc) from exc
     return _parse_sha256sums(raw.decode('utf-8', 'replace'))
 
 
@@ -375,6 +484,7 @@ def _download_update_worker():
     part = dest + '.part'
     step = '获取最新 Release 信息'
     download_url = ''
+    release = None
     try:
         release = fetch_latest_release()
         tag = _normalize_tag(release.get('tag_name') or '')
@@ -413,38 +523,52 @@ def _download_update_worker():
         _remove_file(dest)
 
         step = '下载安装包'
-        sha = hashlib.sha256()
-        done = 0
-        try:
-            out_file = open(part, 'wb')
-        except OSError as exc:
-            raise UpdateError(f'无法写入 {part}（目录不可写或磁盘已满）：{exc}') from exc
-        with out_file as f:
-            with _open_update_url(download_url, timeout=120) as resp:
+
+        def _download_once():
+            # 每次尝试（含首次）前都清掉半截文件，避免重试时把残留字节拼成坏包
+            _remove_file(part)
+            sha = hashlib.sha256()
+            done = 0
+            with _open_update_url(download_url, timeout=UPDATE_DOWNLOAD_TIMEOUT) as resp:
                 raw_length = resp.headers.get('Content-Length')
                 total = int(raw_length) if str(raw_length or '').isdigit() else 0
                 if total > UPDATE_MAX_BYTES:
-                    raise UpdateError(f'安装包 Content-Length={total} 字节，超出上限 {UPDATE_MAX_BYTES} 字节')
-                while True:
-                    chunk = resp.read(256 * 1024)
-                    if not chunk:
-                        break
-                    done += len(chunk)
-                    if done > UPDATE_MAX_BYTES:
-                        raise UpdateError(f'已下载 {done} 字节，超出上限 {UPDATE_MAX_BYTES} 字节')
-                    f.write(chunk)
-                    sha.update(chunk)
-                    UpdateState.progress = round(done * 100 / total, 1) if total else -1
+                    raise UpdateError(
+                        f'安装包 Content-Length={total} 字节，超出上限 {UPDATE_MAX_BYTES} 字节')
+                try:
+                    out_file = open(part, 'wb')
+                except OSError as exc:
+                    raise UpdateError(
+                        f'无法写入 {part}（目录不可写或磁盘已满）：{exc}') from exc
+                with out_file as f:
+                    while True:
+                        chunk = resp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        done += len(chunk)
+                        if done > UPDATE_MAX_BYTES:
+                            raise UpdateError(
+                                f'已下载 {done} 字节，超出上限 {UPDATE_MAX_BYTES} 字节')
+                        f.write(chunk)
+                        sha.update(chunk)
+                        UpdateState.progress = round(done * 100 / total, 1) if total else -1
+            return sha.hexdigest(), done
+
+        actual_sha256, done = _call_with_retry(
+            _download_once, '下载安装包',
+            on_retry=lambda: _set_update_state(progress=0))
 
         step = '校验安装包'
         if asset_size and done != asset_size:
-            raise UpdateError(f'大小不符（期望 {asset_size} 字节，实际 {done} 字节）')
-        actual_sha256 = sha.hexdigest()
+            raise UpdateError(
+                f'文件校验不通过：大小不符（期望 {asset_size} 字节，实际 {done} 字节）')
         if actual_sha256 != expect_sha256:
-            raise UpdateError(f'sha256 不符（期望 {expect_sha256}，实际 {actual_sha256}）')
+            raise UpdateError(
+                f'文件校验不通过：sha256 不符（期望 {expect_sha256}，实际 {actual_sha256}）')
         with open(part, 'rb') as f:
             if f.read(2) != b'MZ':
-                raise UpdateError('文件不以 PE 头 MZ 开头，不是有效的 Windows 可执行文件')
+                raise UpdateError(
+                    '文件校验不通过：文件不以 PE 头 MZ 开头，不是有效的 Windows 可执行文件')
 
         os.replace(part, dest)
         update_logger.info('更新包已就绪：v%s sha256=%s size=%s', version, expect_sha256, done)
@@ -454,7 +578,8 @@ def _download_update_worker():
     except Exception as exc:
         _remove_file(part)
         _remove_file(dest)
-        message = f'{step}失败：{exc}'
+        message = _describe_update_failure(
+            step, exc, _update_manual_download_url(release))
         update_logger.error('自动更新中止 - %s（安装包地址：%s）', message, download_url or '无')
         _set_update_state(status='error', error=message)
 
@@ -468,14 +593,14 @@ def _verify_update_file(path, expect_sha256, expect_size):
     if expect_size:
         actual_size = os.path.getsize(path)
         if actual_size != expect_size:
-            raise UpdateError(f'安装包大小校验失败（期望 {expect_size} 字节，实际 {actual_size} 字节），请重新下载')
+            raise UpdateError(f'文件校验不通过：安装包大小不符（期望 {expect_size} 字节，实际 {actual_size} 字节），请重新下载')
     actual_sha256 = _sha256_file(path)
     if actual_sha256 != expect_sha256:
         raise UpdateError(
-            f'安装包校验失败（sha256 期望 {expect_sha256}，实际 {actual_sha256}），请重新下载')
+            f'文件校验不通过：安装包 sha256 不符（期望 {expect_sha256}，实际 {actual_sha256}），请重新下载')
     with open(path, 'rb') as f:
         if f.read(2) != b'MZ':
-            raise UpdateError('安装包格式异常（首字节不是 PE 头 MZ，不是有效的 Windows 可执行文件），请重新下载')
+            raise UpdateError('文件校验不通过：安装包格式异常（首字节不是 PE 头 MZ，不是有效的 Windows 可执行文件），请重新下载')
 
 
 def _schedule_restart(exe):
@@ -4976,7 +5101,17 @@ def check_update():
         data = fetch_latest_release()
         latest_version = _normalize_tag(data.get('tag_name') or '').lstrip('vV')
     except Exception as e:
-        return jsonify({'error': f'检查更新失败，无法访问更新源：{e}'}), 502
+        manual_url = _update_manual_download_url()
+        if isinstance(e, urllib.error.HTTPError) and e.code == 403:
+            detail = (f'GitHub 返回 403（请求过于频繁，已触发限流），请稍后重试；'
+                      f'也可手动访问：{manual_url}')
+        elif _is_transient_update_error(e):
+            detail = (f'网络连接异常或超时（{e}），请检查网络或代理后重试；'
+                      f'也可手动访问：{manual_url}')
+        else:
+            detail = f'无法访问更新源：{e}'
+        update_logger.error('检查更新失败：%s', e)
+        return jsonify({'error': f'检查更新失败，{detail}'}), 502
 
     return jsonify({
         'current_version': APP_VERSION,
