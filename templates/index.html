@@ -1082,6 +1082,7 @@ const state = {
     docSelection: new Set(),  // 文档页当前勾选的 ID（只作用于本页采样结果）
     importSession: null,      // 导入流程：{token, preview, dryRun, progress, collection}
     importTimer: null,        // 导入进度轮询定时器
+    importTarget: null,       // 管理页导入区的目标集合（默认跟随当前集合）
     backups: [],              // 本机删除备份列表
     charts: {}
 };
@@ -2009,6 +2010,7 @@ async function selectCollection(name) {
         state.filterFieldOptions = {};
         // 导入会话与勾选状态都属于具体集合，切集合时一并重置
         resetImportState();
+        state.importTarget = null;
         state.docSelection = new Set();
         state.backups = [];
         // 画像与采样上下文都属于具体集合
@@ -3192,31 +3194,6 @@ async function renderDocuments() {
         </div>
         <div class="card">
             <div class="card-header">
-                <span class="card-title">批量导入 — ${escapeHtml(state.selectedCollection)}</span>
-                <span class="tag tag-gray">JSONL / CSV · 单文件 ≤20MB</span>
-            </div>
-            <div class="card-body" id="import-panel">
-                <div class="sample-notice info">
-                    <span style="flex:none">ℹ</span>
-                    <div>
-                        <strong>先预览、再校验、最后提交；提交前不会写入集合。</strong>
-                        <div style="margin-top:4px">默认 insert 语义：与已有文档 ID 重复时会报错，不覆盖原文档；可切换 upsert 覆盖写入。写入按固定批大小分批提交，单批失败只影响该批。</div>
-                    </div>
-                </div>
-                <div class="import-toolbar">
-                    <input type="file" id="import-file" accept=".jsonl,.ndjson,.csv">
-                    <select class="form-select" id="import-mode" style="width:auto">
-                        <option value="insert">插入（重复 ID 报错，不覆盖）</option>
-                        <option value="upsert">覆盖（upsert，重复 ID 覆盖）</option>
-                    </select>
-                    <button class="btn btn-secondary btn-sm" id="import-preview-btn" onclick="previewImportFile()">上传并预览</button>
-                </div>
-                <div id="import-preview"></div>
-                <div id="import-progress"></div>
-            </div>
-        </div>
-        <div class="card">
-            <div class="card-header">
                 <span class="card-title">文档列表 — ${escapeHtml(state.selectedCollection)}</span>
                 <div>
                     <label style="font-size:12px;color:var(--text-secondary)">显示数量</label>
@@ -3231,6 +3208,7 @@ async function renderDocuments() {
                         <input type="checkbox" id="doc-export-vector"> 含向量
                     </label>
                     <button class="btn btn-secondary btn-sm" style="margin-left:8px" onclick="exportCurrentView('documents')">导出本页</button>
+                    <button class="btn btn-primary btn-sm" style="margin-left:8px" onclick="openImportPanel()">批量导入</button>
                     <button class="btn btn-danger btn-sm" id="doc-delete-selected" style="margin-left:8px" onclick="deleteSelectedDocs()" disabled>删除选中 (0)</button>
                 </div>
             </div>
@@ -3238,24 +3216,10 @@ async function renderDocuments() {
                 <div class="empty-state"><div class="empty-state-icon">📄</div><div class="empty-state-title">点击刷新加载文档</div></div>
             </div>
         </div>
-        <div class="card">
-            <div class="card-header">
-                <span class="card-title">删除备份（本机）</span>
-                <div>
-                    <span class="form-hint" style="margin-right:8px">删除前自动备份到配置目录的 backups/</span>
-                    <button class="btn btn-secondary btn-sm" onclick="loadBackups()">刷新</button>
-                </div>
-            </div>
-            <div class="card-body" id="backup-content">
-                <div class="backup-empty">加载备份列表中...</div>
-            </div>
-        </div>
     `;
     renderFilterBuilder('docs');
-    renderImportPanel();
     // 复用概览画像的采样上下文：同一 collection + topk + filter + seed → 同一批文档
     await loadDocuments(state.profileSampleMeta ? state.profileSampleMeta.seed : undefined);
-    await loadBackups();
 }
 
 async function loadDocuments(seed, topkOverride) {
@@ -3474,7 +3438,7 @@ async function deleteDocsWithBackup(ids) {
         : `选中的 <b>${ids.length}</b> 条文档`;
     const ok = await showConfirm({
         title: '删除文档',
-        message: `确定要删除${label}吗？<br><span class="confirm-warn">删除前会先把完整文档（id + vector + fields）备份到本机 backups/；删除后可在下方「删除备份」列表一键恢复。</span>`,
+        message: `确定要删除${label}吗？<br><span class="confirm-warn">删除前会先把完整文档（id + vector + fields）备份到本机 backups/；删除后可在「管理 → 删除备份」区一键恢复。</span>`,
         confirmText: '备份并删除'
     });
     if (!ok) return;
@@ -3494,7 +3458,6 @@ async function deleteDocsWithBackup(ids) {
         state.docSelection = new Set();
         // 沿用当前 TopK 与过滤条件刷新；随机采样本身会重新取中心，提示条已明确说明
         await loadDocuments();
-        await loadBackups();
     } catch (e) {
         showToast('删除失败: ' + e.message, 'error');
     } finally {
@@ -3519,7 +3482,8 @@ function renderImportPanel() {
     if (!previewEl || !progressEl) return;
 
     const session = state.importSession;
-    if (!session || session.collection !== state.selectedCollection) {
+    const target = currentImportTarget();
+    if (!session || session.collection !== target) {
         previewEl.innerHTML = '';
         progressEl.innerHTML = '';
         return;
@@ -3544,6 +3508,12 @@ async function previewImportFile() {
         return;
     }
 
+    const target = currentImportTarget();
+    if (!target) {
+        showToast('请先选择目标集合', 'error');
+        return;
+    }
+
     const button = document.getElementById('import-preview-btn');
     if (button) button.disabled = true;
     showLoading('上传并解析文件...');
@@ -3553,7 +3523,7 @@ async function previewImportFile() {
         let resp;
         try {
             resp = await fetch(
-                API_BASE + `/api/collections/${encodeURIComponent(state.selectedCollection)}/import/upload`,
+                API_BASE + `/api/collections/${encodeURIComponent(target)}/import/upload`,
                 { method: 'POST', headers: { 'X-DVM-Client': '1' }, body: form }
             );
         } catch (e) {
@@ -3566,6 +3536,7 @@ async function previewImportFile() {
         if (!resp.ok) throw new Error(data.error || '上传失败');
 
         resetImportState();
+        state.importTarget = data.collection;
         state.importSession = {
             token: data.token,
             collection: data.collection,
@@ -3698,7 +3669,7 @@ async function startImportCommit() {
     const invalid = session.dryRun.invalid || 0;
     const ok = await showConfirm({
         title: '开始导入',
-        message: `将向集合 <b>${escapeHtml(state.selectedCollection)}</b> 写入 ${valid} 行${invalid
+        message: `将向集合 <b>${escapeHtml(session.collection)}</b> 写入 ${valid} 行${invalid
             ? `，另有 ${invalid} 行未通过校验，会跳过并记为失败`
             : ''}。<br><span class="confirm-warn">写入语义：${mode === 'upsert'
                 ? 'upsert（重复 ID 覆盖已有文档）'
@@ -3852,7 +3823,7 @@ async function downloadFailedRows() {
         const blob = await resp.blob();
         const disposition = resp.headers.get('Content-Disposition') || '';
         const match = /filename="?([^\";]+)"?/.exec(disposition);
-        const filename = match ? match[1] : `${state.selectedCollection}-failed.jsonl`;
+        const filename = match ? match[1] : `${session.collection}-failed.jsonl`;
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
@@ -3873,10 +3844,8 @@ async function loadBackups() {
     const el = document.getElementById('backup-content');
     if (!el) return;
     try {
-        const data = await apiCall(
-            'GET',
-            `/api/backups?collection=${encodeURIComponent(state.selectedCollection)}`
-        );
+        // 管理页展示本机全部备份（按集合列区分）；恢复时锁定备份所属集合
+        const data = await apiCall('GET', '/api/backups');
         state.backups = data.backups || [];
         renderBackups(data.directory);
     } catch (e) {
@@ -3897,7 +3866,7 @@ function renderBackups(directory) {
     if (!el) return;
     const items = state.backups || [];
     if (!items.length) {
-        el.innerHTML = '<div class="backup-empty">本机还没有当前集合的删除备份。</div>';
+        el.innerHTML = '<div class="backup-empty">本机还没有删除备份。</div>';
         return;
     }
 
@@ -3914,11 +3883,7 @@ function renderBackups(directory) {
                             <td>${escapeHtml(item.collection || '—')}</td>
                             <td>${item.count === null || item.count === undefined ? '—' : item.count}</td>
                             <td>${escapeHtml(formatBackupTime(item.created_at))}</td>
-                            <td>
-                                <div class="backup-actions">
-                                    <button class="btn btn-secondary btn-sm" onclick="restoreBackup('${escapeAttr(item.filename)}')">恢复为插入</button>
-                                </div>
-                            </td>
+                            <td>${backupActionHtml(item)}</td>
                         </tr>`).join('')}
                 </tbody>
             </table>
@@ -3927,11 +3892,33 @@ function renderBackups(directory) {
     `;
 }
 
+// 恢复只能回到备份所属集合；集合已被删除时按钮置灰并说明原因
+function backupActionHtml(item) {
+    const collection = item.collection || '';
+    if (!collection || !state.collections.includes(collection)) {
+        return `
+            <div class="backup-actions">
+                <button class="btn btn-secondary btn-sm" disabled title="原集合不存在，无法恢复">恢复为插入</button>
+                <span class="form-hint" style="margin:0;color:var(--error)">原集合${collection ? ` <code>${escapeHtml(collection)}</code> ` : ' '}已不存在，无法恢复</span>
+            </div>`;
+    }
+    return `
+        <div class="backup-actions">
+            <button class="btn btn-secondary btn-sm" onclick="restoreBackup('${escapeAttr(item.filename)}')">恢复为插入</button>
+        </div>`;
+}
+
 async function restoreBackup(filename) {
     const item = (state.backups || []).find(backup => backup.filename === filename);
+    if (!item) return;
+    const collection = item.collection || '';
+    if (!collection || !state.collections.includes(collection)) {
+        showToast('原集合已不存在，无法恢复该备份', 'error');
+        return;
+    }
     const ok = await showConfirm({
         title: '恢复备份',
-        message: `将备份 <b>${escapeHtml(filename)}</b>${item ? `（${item.count} 条）` : ''} 按原样插入集合 <b>${escapeHtml(state.selectedCollection)}</b>。<br><span class="confirm-warn">恢复为插入：如果文档 ID 已存在会写入失败，不会覆盖。</span>`,
+        message: `将备份 <b>${escapeHtml(filename)}</b>${item.count !== null && item.count !== undefined ? `（${item.count} 条）` : ''} 按原样插入集合 <b>${escapeHtml(collection)}</b>。<br><span class="confirm-warn">恢复为插入：如果文档 ID 已存在会写入失败，不会覆盖。</span>`,
         confirmText: '恢复为插入',
         danger: false,
         icon: '↺'
@@ -3943,12 +3930,12 @@ async function restoreBackup(filename) {
         const data = await apiCall(
             'POST',
             `/api/backups/${encodeURIComponent(filename)}/restore`,
-            { collection: state.selectedCollection }
+            { collection }
         );
         let message = data.message || `恢复完成：提交 ${data.submitted} 条`;
         if (data.failed) message += `，失败 ${data.failed} 条`;
         showToast(message, data.failed ? 'info' : 'success');
-        await loadDocuments();
+        if (collection === state.selectedCollection) await loadDocuments();
         await loadBackups();
     } catch (e) {
         showToast('恢复失败: ' + e.message, 'error');
@@ -4459,7 +4446,53 @@ function renderScatterPlot(data) {
 //  管理页
 // ================================================================
 function renderManage() {
+    const importTarget = currentImportTarget();
     document.getElementById('tab-content').innerHTML = `
+        <!-- 数据导入（写操作统一入口） -->
+        <div class="card" id="import-card">
+            <div class="card-header">
+                <span class="card-title">数据导入</span>
+                <span class="tag tag-gray">JSONL / CSV · 单文件 ≤20MB</span>
+            </div>
+            <div class="card-body" id="import-panel">
+                <div class="sample-notice info">
+                    <span style="flex:none">ℹ</span>
+                    <div>
+                        <strong>先预览、再校验、最后提交；提交前不会写入集合。</strong>
+                        <div style="margin-top:4px">默认 insert 语义：与已有文档 ID 重复时会报错，不覆盖原文档；可切换 upsert 覆盖写入。写入按固定批大小分批提交，单批失败只影响该批。</div>
+                    </div>
+                </div>
+                <div class="import-toolbar">
+                    <label class="form-label" style="margin:0">目标集合</label>
+                    <select class="form-select" id="import-col-name" style="width:auto" onchange="onImportTargetChange(this.value)">
+                        ${state.collections.map(c => `<option value="${escapeAttr(c)}" ${c === importTarget ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+                    </select>
+                    <input type="file" id="import-file" accept=".jsonl,.ndjson,.csv">
+                    <select class="form-select" id="import-mode" style="width:auto">
+                        <option value="insert">插入（重复 ID 报错，不覆盖）</option>
+                        <option value="upsert">覆盖（upsert，重复 ID 覆盖）</option>
+                    </select>
+                    <button class="btn btn-secondary btn-sm" id="import-preview-btn" onclick="previewImportFile()">上传并预览</button>
+                </div>
+                <div id="import-preview"></div>
+                <div id="import-progress"></div>
+            </div>
+        </div>
+
+        <!-- 删除备份（本机） -->
+        <div class="card" id="backup-card">
+            <div class="card-header">
+                <span class="card-title">删除备份（本机）</span>
+                <div>
+                    <span class="form-hint" style="margin-right:8px">删除前自动备份到配置目录的 backups/ · 恢复锁定备份所属集合</span>
+                    <button class="btn btn-secondary btn-sm" onclick="loadBackups()">刷新</button>
+                </div>
+            </div>
+            <div class="card-body" id="backup-content">
+                <div class="backup-empty">加载备份列表中...</div>
+            </div>
+        </div>
+
         <div class="grid-2">
             <!-- 创建集合 -->
             <div class="card">
@@ -4557,6 +4590,41 @@ function renderManage() {
             </div>
         </div>
     `;
+    renderImportPanel();
+    loadBackups();
+}
+
+function currentImportTarget() {
+    const target = state.importTarget;
+    if (target && state.collections.includes(target)) return target;
+    return state.selectedCollection;
+}
+
+// 文档页的「批量导入」入口：切到管理页并预选当前集合
+function openImportPanel() {
+    const target = state.selectedCollection;
+    // 导入会话绑定集合：目标与现有会话不一致时丢弃旧 token
+    if (state.importSession && state.importSession.collection !== target) {
+        resetImportState();
+    }
+    state.importTarget = target;
+    switchTab('manage');
+    const card = document.getElementById('import-card');
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+// 目标集合变更：旧 token 属于旧集合，必须丢弃预览与进度
+function onImportTargetChange(name) {
+    if (state.importSession && state.importSession.collection !== name) {
+        resetImportState();
+    }
+    state.importTarget = name;
+    const previewEl = document.getElementById('import-preview');
+    const progressEl = document.getElementById('import-progress');
+    if (previewEl) previewEl.innerHTML = '';
+    if (progressEl) progressEl.innerHTML = '';
+    const fileInput = document.getElementById('import-file');
+    if (fileInput) fileInput.value = '';
 }
 
 async function createCollection() {
