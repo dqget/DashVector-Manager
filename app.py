@@ -287,15 +287,45 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 _UPDATE_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
 
 
+def _split_update_timeout(timeout):
+    """
+    把 (连接超时, 读取超时) 拆成两个数值。
+    urllib.request 只接受单个数值超时；把元组直接传进去会被 socket 拒绝
+    （TypeError: 'tuple' object cannot be interpreted as an integer）。
+    """
+    if isinstance(timeout, (tuple, list)):
+        if not timeout:
+            return None, None
+        connect_timeout = timeout[0]
+        read_timeout = timeout[1] if len(timeout) > 1 else None
+        return connect_timeout, read_timeout
+    return timeout, None
+
+
+def _apply_response_read_timeout(response, read_timeout):
+    """连接建立后把响应底层 socket 的读超时设为读取超时；结构不支持时忽略。"""
+    if read_timeout is None:
+        return
+    try:
+        response.fp.raw._sock.settimeout(read_timeout)
+    except (AttributeError, OSError):
+        # 测试替身或非 socket 响应没有底层 socket：连接超时仍然生效
+        pass
+
+
 def _open_update_url(url, timeout, headers=None):
     """带 URL 校验的下载请求入口（测试可 monkeypatch）。
 
-    timeout 支持 ``(连接超时, 读取超时)`` 元组，由 urllib/socket 原生区分。
+    timeout 支持 ``(连接超时, 读取超时)`` 元组：连接阶段使用第一个数值传给
+    urllib，连接建立后再把响应 socket 的读超时设为第二个数值。
     """
     _validate_update_url(url)
     req = urllib.request.Request(
         url, headers=headers or {'User-Agent': 'DashVector-Manager'})
-    return _UPDATE_OPENER.open(req, timeout=timeout)
+    connect_timeout, read_timeout = _split_update_timeout(timeout)
+    response = _UPDATE_OPENER.open(req, timeout=connect_timeout)
+    _apply_response_read_timeout(response, read_timeout)
+    return response
 
 
 def _is_transient_update_error(exc):

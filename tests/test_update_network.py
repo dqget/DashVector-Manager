@@ -3,6 +3,7 @@
 
 import hashlib
 import io
+import json
 import sys
 import urllib.error
 import urllib.request
@@ -51,6 +52,48 @@ class BrokenStreamResponse(FakeResponse):
             self._sent = True
             return self._first
         raise TimeoutError('read timed out')
+
+
+class FakeSocket:
+    """记录 settimeout 调用，模拟 urllib 响应底层的 socket。"""
+
+    def __init__(self):
+        self.timeouts = []
+
+    def settimeout(self, value):
+        self.timeouts.append(value)
+
+
+class FakeRaw:
+    def __init__(self, sock):
+        self._sock = sock
+
+
+class FakeFp:
+    def __init__(self, sock):
+        self.raw = FakeRaw(sock)
+
+
+class ResponseWithSocket(FakeResponse):
+    def __init__(self, payload=b'', headers=None):
+        super().__init__(payload, headers)
+        self.sock = FakeSocket()
+        self.fp = FakeFp(self.sock)
+
+
+class RecordingOpener:
+    """替代 _UPDATE_OPENER，记录 urllib 实际收到的 timeout。"""
+
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    def open(self, req, timeout=None):
+        if not isinstance(timeout, (int, float)):
+            # 真实 socket.settimeout 对元组的报错，用于复现线上问题
+            raise TypeError("'tuple' object cannot be interpreted as an integer")
+        self.calls.append((req.full_url, timeout))
+        return self.response
 
 
 @pytest.fixture(autouse=True)
@@ -124,6 +167,55 @@ def test_metadata_and_download_use_separate_timeouts(monkeypatch, tmp_path):
     assert seen[EXE_URL] == app_module.UPDATE_DOWNLOAD_TIMEOUT
     assert isinstance(seen[SUMS_URL], tuple) and len(seen[SUMS_URL]) == 2
     assert app_module.UPDATE_METADATA_TIMEOUT[1] < app_module.UPDATE_DOWNLOAD_TIMEOUT[1]
+
+
+@pytest.mark.parametrize('timeout', [
+    app_module.UPDATE_METADATA_TIMEOUT,
+    app_module.UPDATE_DOWNLOAD_TIMEOUT,
+])
+def test_open_update_url_passes_numeric_connect_timeout_to_urllib(
+    monkeypatch, timeout
+):
+    """urllib 只接受数值超时：元组必须拆开，连接后再设置读超时。"""
+    response = ResponseWithSocket(b'{}')
+    opener = RecordingOpener(response)
+    monkeypatch.setattr(app_module, '_UPDATE_OPENER', opener)
+    url = 'https://api.github.com/repos/dqget/DashVector-Manager/releases/latest'
+
+    result = app_module._open_update_url(url, timeout)
+
+    assert result is response
+    assert opener.calls == [(url, timeout[0])]
+    assert isinstance(opener.calls[0][1], int)
+    assert response.sock.timeouts == [timeout[1]]
+
+
+def test_open_update_url_keeps_single_numeric_timeout(monkeypatch):
+    response = ResponseWithSocket(b'{}')
+    opener = RecordingOpener(response)
+    monkeypatch.setattr(app_module, '_UPDATE_OPENER', opener)
+    url = 'https://api.github.com/repos/dqget/DashVector-Manager/releases/latest'
+
+    app_module._open_update_url(url, 7)
+
+    assert opener.calls == [(url, 7)]
+    assert response.sock.timeouts == []
+
+
+def test_fetch_latest_release_with_real_opener_does_not_crash_on_tuple_timeout(
+    monkeypatch
+):
+    """复现检查更新路径：真实 _open_update_url + 元组常量不能再抛 tuple TypeError。"""
+    payload = json.dumps(make_release()).encode('utf-8')
+    response = ResponseWithSocket(payload)
+    opener = RecordingOpener(response)
+    monkeypatch.setattr(app_module, '_UPDATE_OPENER', opener)
+
+    data = app_module.fetch_latest_release()
+
+    assert data['tag_name'] == 'v1.3.0'
+    assert opener.calls[0][1] == app_module.UPDATE_CONNECT_TIMEOUT
+    assert response.sock.timeouts == [app_module.UPDATE_METADATA_TIMEOUT[1]]
 
 
 # ============================================================
