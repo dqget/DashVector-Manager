@@ -23,6 +23,31 @@
     'use strict';
 
     /** 失败文案归类：只认四类（网络超时 / 403 限流 / 校验不通过 / 目录只读） */
+    /** error_code -> 已有四类展示（缺失时回退正则） */
+    function classifyUpdateErrorCode(code) {
+        switch (String(code || '')) {
+            case 'network_error':
+            case 'invalid_response':
+            case 'unknown':
+                return 'network';
+            case 'rate_limited':
+                return 'rate_limit';
+            case 'checksum':
+                return 'checksum';
+            case 'readonly_dir':
+            case 'readonly':
+                return 'readonly';
+            case 'not_found':
+                return 'not_found';
+            case 'upstream_error':
+                return 'upstream';
+            case 'invalid_source':
+                return 'invalid_source';
+            default:
+                return null;
+        }
+    }
+
     function classifyUpdateError(text) {
         const value = String(text === null || text === undefined ? '' : text);
         // 只读目录优先：其文案里可能同时出现"下载失败"等词
@@ -57,6 +82,7 @@
             downloadedBytes: 0,
             totalBytes: 0,
             error: '',
+            errorCode: null,
             manualOnly: false,
             reason: (check && check.auto_update_reason) || null,
         };
@@ -67,7 +93,9 @@
             return Object.assign(state, {
                 phase: 'error',
                 error: error,
-                errorKind: classifyUpdateError(error),
+                errorCode: progress.error_code || null,
+                errorKind: classifyUpdateErrorCode(progress.error_code) ||
+                    classifyUpdateError(error),
                 downloadedBytes: toNumber(progress.downloaded_bytes),
                 totalBytes: toNumber(progress.total_bytes),
             });
@@ -109,7 +137,9 @@
             return Object.assign(state, {
                 phase: 'error',
                 error: check.error,
-                errorKind: classifyUpdateError(check.error),
+                errorCode: check.error_code || null,
+                errorKind: classifyUpdateErrorCode(check.error_code) ||
+                    classifyUpdateError(check.error),
             });
         }
         if (check && check.has_update) {
@@ -136,5 +166,5 @@
         return state;
     }
 
-    return { classifyUpdateError: classifyUpdateError, deriveUpdateState: deriveUpdateState };
+    return { classifyUpdateError: classifyUpdateError, classifyUpdateErrorCode: classifyUpdateErrorCode, deriveUpdateState: deriveUpdateState };
 });

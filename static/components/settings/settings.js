@@ -246,13 +246,21 @@ window.DVMSettings = (function () {
                         </div>
                         <div class="dvm-settings-pane" data-pane="about">
                             <div class="dvm-group-title">版本信息</div>
+                            <div class="gate-banner" id="dvmGateBanner" style="display:none">
+                                <span class="gb-ic">⚠</span>
+                                <span><b>v1.4.0 的检查更新可能失败，请手动下载 v1.4.1。</b>
+                                修复检查更新超时缺陷，并新增查询片段 / 预设 / 查询报告、本地 Chart.js 与更新失败诊断。
+                                升级不会删除已保存的连接、配置与本地数据。
+                                <button class="btn-link" id="dvmGateLink" type="button">查看升级指引</button></span>
+                            </div>
                             <div class="dvm-about-row">
                                 <div>
                                     <div class="dvm-about-version">${opts.appName} <span class="dvm-version-tag">v-</span></div>
                                     <div class="dvm-update-status">${DEFAULT_CHECK_MSG}</div>
                                 </div>
-                                <button class="dvm-btn dvm-btn-primary dvm-check-btn">检查更新</button>
+                                <button class="dvm-btn dvm-btn-secondary dvm-check-btn">检查更新</button>
                             </div>
+                            <div id="dvmUpdateError" style="display:none"></div>
                             <div class="dvm-group-title">链接</div>
                             <div class="dvm-link-list">${linksHtml}</div>
                         </div>
@@ -278,6 +286,13 @@ window.DVMSettings = (function () {
 
         // 检查更新
         root.querySelector('.dvm-check-btn').onclick = checkUpdate;
+        const gateLink = root.querySelector('#dvmGateLink');
+        if (gateLink) {
+            gateLink.onclick = () => {
+                const url = `https://github.com/${opts.repo || 'dqget/DashVector-Manager'}/releases`;
+                openManualDownload(url, root.querySelector('.dvm-settings-pane[data-pane="about"]'));
+            };
+        }
 
         // 数据与配置
         root.querySelector('#dvmDirRefresh').onclick = loadDataConfig;
@@ -317,15 +332,32 @@ window.DVMSettings = (function () {
     function renderUpdateStatus() {
         const statusEl = root.querySelector('.dvm-update-status');
         const btn = root.querySelector('.dvm-check-btn');
+        const gate = root.querySelector('#dvmGateBanner');
+        const errorWrap = root.querySelector('#dvmUpdateError');
+        const currentVersion = String(safeCall(opts.version) || '');
+        if (gate) gate.style.display = currentVersion === '1.4.0' ? 'flex' : 'none';
+
         btn.disabled = false;
         btn.textContent = '检查更新';
+        btn.onclick = checkUpdate;
+        if (errorWrap) {
+            errorWrap.style.display = 'none';
+            errorWrap.innerHTML = '';
+        }
 
         if (!lastUpdateResult) {
             statusEl.className = 'dvm-update-status';
             statusEl.textContent = DEFAULT_CHECK_MSG;
         } else if (lastUpdateResult.error) {
+            const data = lastUpdateResult.data || {};
             statusEl.className = 'dvm-update-status err';
-            statusEl.textContent = `检查失败：${lastUpdateResult.error}`;
+            statusEl.textContent = `检查失败 · ${data.error_code || 'unknown'}`;
+            btn.textContent = '重试';
+            if (errorWrap) {
+                errorWrap.style.display = 'block';
+                errorWrap.innerHTML = updateErrorCardHtml(data);
+                bindUpdateErrorActions(errorWrap, data);
+            }
         } else if (!lastUpdateResult.data.has_update) {
             statusEl.className = 'dvm-update-status ok';
             statusEl.textContent = `已是最新版本 (v${lastUpdateResult.data.latest_version})`;
@@ -336,9 +368,142 @@ window.DVMSettings = (function () {
             btn.textContent = '去更新';
             btn.onclick = () => safeCall(opts.onGoUpdate, data);
         }
-        if (!lastUpdateResult || lastUpdateResult.error || !lastUpdateResult.data.has_update) {
-            btn.onclick = checkUpdate;
+    }
+
+    function updateErrorCardHtml(data) {
+        const retryable = data.retryable !== false;
+        const code = data.error_code || 'unknown';
+        const manualUrl = data.manual_download_url ||
+            `https://github.com/${opts.repo || 'dqget/DashVector-Manager'}/releases`;
+        const message = data.error || '检查更新失败，请稍后重试。';
+        const source = data.update_source || '';
+        const checkedAt = String(data.checked_at || '').replace('T', ' ').replace(/([+-]\d\d:\d\d|Z)$/, '');
+        return `<div class="update-error-card">
+            <div class="uec-head">
+                <span class="uec-dot"></span>
+                <span class="uec-title">检查更新失败</span>
+                <code class="uec-code">${escData(code)}</code>
+                <span class="tag ${retryable ? 'tag-orange' : 'tag-gray'}">${retryable ? '可重试' : '不可重试'}</span>
+            </div>
+            <p class="uec-msg">${escData(message)}</p>
+            <dl class="uec-meta">
+                <div><dt>当前版本</dt><dd>v${escData(data.current_version || '')}</dd></div>
+                <div><dt>更新源</dt><dd>${escData(source)}</dd></div>
+                <div><dt>上次检查</dt><dd>${escData(checkedAt || '—')}</dd></div>
+                <div><dt>手动下载</dt><dd>${escData(manualUrl)}</dd></div>
+            </dl>
+            <div class="uec-actions">
+                ${retryable ? '<button class="dvm-btn dvm-btn-secondary" type="button" data-uec-retry>↻ 重试</button>' : ''}
+                <button class="dvm-btn dvm-btn-primary" type="button" data-uec-manual>↓ 手动下载</button>
+                <button class="dvm-btn dvm-btn-secondary" type="button" data-uec-diag>⧉ 复制诊断信息</button>
+            </div>
+        </div>`;
+    }
+
+    function bindUpdateErrorActions(container, data) {
+        const manualUrl = data.manual_download_url ||
+            `https://github.com/${opts.repo || 'dqget/DashVector-Manager'}/releases`;
+        const retryBtn = container.querySelector('[data-uec-retry]');
+        if (retryBtn) retryBtn.onclick = checkUpdate;
+        const manualBtn = container.querySelector('[data-uec-manual]');
+        if (manualBtn) manualBtn.onclick = () => openManualDownload(manualUrl, container);
+        const diagBtn = container.querySelector('[data-uec-diag]');
+        if (diagBtn) diagBtn.onclick = () => copyDiagnostics(data);
+    }
+
+    async function openManualDownload(url, container) {
+        try {
+            await opts.api.post('/api/open_url', { url });
+            safeCall(opts.toast, '已在系统浏览器中打开下载页', 'success');
+        } catch (e) {
+            safeCall(opts.toast, `打开失败：${e.message}。可手动复制下方地址访问`, 'error');
+            let fallback = container.querySelector('.uec-url');
+            if (!fallback) {
+                fallback = document.createElement('div');
+                fallback.className = 'uec-url';
+                fallback.innerHTML = `<input readonly value="${escData(url)}">
+                    <button class="dvm-btn dvm-btn-secondary dvm-btn-sm" type="button">复制链接</button>
+                    <div class="form-hint" style="color:var(--warning);width:100%">无法自动打开系统浏览器，请手动复制上方地址访问。</div>`;
+                const host = container.querySelector('.update-error-card') || container;
+                host.appendChild(fallback);
+                fallback.querySelector('button').onclick = async () => {
+                    const ok = await writeClipboard(url);
+                    safeCall(opts.toast, ok ? '下载地址已复制' : '复制失败，请手动选择地址', ok ? 'success' : 'error');
+                    if (!ok) fallback.querySelector('input').select();
+                };
+            }
+            const input = fallback.querySelector('input');
+            if (input) input.select();
         }
+    }
+
+    function fallbackDiagnosticsText(data) {
+        const version = String(safeCall(opts.version) || '');
+        const platformText = `${navigator.platform || 'unknown'} · ${navigator.userAgent ? navigator.userAgent.split(' ').slice(0, 2).join(' ') : ''}`;
+        const checked = String((data && data.checked_at) || '').replace('T', ' ').replace(/([+-]\d\d:\d\d|Z)$/, '');
+        return [
+            `DashVector-Manager v${version}`,
+            platformText,
+            `更新源 ${(data && data.update_source) || ''}`,
+            `上次检查 ${checked || '—'} · ${(data && data.error_code) || 'unknown'}`,
+            (data && data.error) || '',
+        ].filter(Boolean).join('\n');
+    }
+
+    /** 复制诊断信息：优先接口，失败回退最小信息；剪贴板失败时提供可手动选择的文本框 */
+    async function copyDiagnostics(data) {
+        let text = '';
+        let fallback = false;
+        try {
+            const diag = await opts.api.get('/api/diagnostics');
+            text = JSON.stringify(diag, null, 2);
+        } catch (e) {
+            fallback = true;
+            text = fallbackDiagnosticsText(data);
+            safeCall(opts.toast, '诊断接口不可用，已复制基础信息', 'info');
+        }
+        const ok = await writeClipboard(text);
+        if (ok) {
+            safeCall(opts.toast, fallback ? '诊断接口不可用，已复制基础信息' : '诊断信息已复制', fallback ? 'info' : 'success');
+            return;
+        }
+        showDiagnosticsFallback(text);
+    }
+
+    function showDiagnosticsFallback(text) {
+        const overlay = document.createElement('div');
+        overlay.className = 'dvm-overlay show';
+        overlay.style.zIndex = 1002;
+        overlay.innerHTML = `<div class="dvm-diag-modal">
+            <div class="dvm-diag-head">
+                <span class="dvm-diag-title">诊断信息</span>
+                <button class="dvm-settings-close" type="button">×</button>
+            </div>
+            <div class="dvm-diag-body">
+                <div class="dvm-note warn"><span class="ic">⚠</span><span>复制失败：剪贴板不可用，请手动选择文本。</span></div>
+                <textarea readonly class="dvm-diag-textarea"></textarea>
+                <div class="form-hint">输入框只读，点击即可全选；内容仅保存在本机，不会上传。</div>
+            </div>
+            <div class="dvm-diag-foot">
+                <button class="dvm-btn dvm-btn-secondary" type="button" data-diag-close>关闭</button>
+                <button class="dvm-btn dvm-btn-primary" type="button" data-diag-copy>重新复制</button>
+            </div>
+        </div>`;
+        document.body.appendChild(overlay);
+        const textarea = overlay.querySelector('textarea');
+        textarea.value = text;
+        textarea.focus();
+        textarea.select();
+        const close = () => overlay.remove();
+        overlay.querySelector('.dvm-settings-close').onclick = close;
+        overlay.querySelector('[data-diag-close]').onclick = close;
+        overlay.onclick = e => { if (e.target === overlay) close(); };
+        overlay.querySelector('[data-diag-copy]').onclick = async () => {
+            textarea.focus();
+            textarea.select();
+            const ok = await writeClipboard(text);
+            safeCall(opts.toast, ok ? '诊断信息已复制' : '复制失败，请手动选择文本', ok ? 'success' : 'error');
+        };
     }
 
     /** 检查更新：按钮进入加载态，结果就地展示（错误内联展示，不弹 toast） */
@@ -352,7 +517,7 @@ window.DVMSettings = (function () {
         try {
             lastUpdateResult = { data: await opts.api.get('/api/check_update') };
         } catch (e) {
-            lastUpdateResult = { error: e.message || String(e) };
+            lastUpdateResult = { error: e.message || String(e), data: e.data || {} };
         }
         renderUpdateStatus();
     }
