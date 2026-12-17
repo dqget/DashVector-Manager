@@ -1,0 +1,2502 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DashVector-Manager v1.4.1 · 页面设计稿</title>
+<style>
+/* ============================================================
+ * DashVector-Manager v1.4.1 页面设计稿
+ * 视觉语言沿用 templates/index.html + settings.css：
+ * 品牌橙 #FF6A00 / 卡片化 / 8px 圆角 / 系统字体栈。
+ * 原型外壳（左侧导航、画板标签）与产品界面使用独立变量，
+ * 每块画板自带 theme-light / theme-dark 调色板。
+ * ============================================================ */
+
+/* ---------------- 产品调色板（与现网一致） ---------------- */
+:root,
+.theme-light {
+    --primary: #FF6A00;
+    --primary-hover: #e55f00;
+    --primary-light: #fff3e8;
+    --secondary: #1677ff;
+    --secondary-light: #e6f0ff;
+    --bg: #f5f7fa;
+    --card-bg: #ffffff;
+    --text: #1a1a2e;
+    --text-secondary: #6b7280;
+    --text-muted: #9ca3af;
+    --border: #e5e7eb;
+    --border-light: #f0f0f0;
+    --success: #16a34a;
+    --success-light: #dcfce7;
+    --warning: #d97706;
+    --warning-light: #fef3c7;
+    --error: #dc2626;
+    --error-light: #fee2e2;
+    --radius: 8px;
+    --radius-sm: 6px;
+    --shadow-sm: 0 1px 2px rgba(0,0,0,0.05);
+    --shadow: 0 2px 8px rgba(0,0,0,0.08);
+    --shadow-lg: 0 8px 24px rgba(0,0,0,0.12);
+    --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    --mono: 'SF Mono', 'Fira Code', 'Consolas', 'Courier New', monospace;
+    --code-bg: #1e1e2e;
+    --code-fg: #cdd6f4;
+    --code-key: #89b4fa;
+    --code-str: #a6e3a1;
+    --code-num: #fab387;
+    --code-bool: #cba6f7;
+    --code-punct: #9399b2;
+}
+.theme-dark {
+    --primary: #ff7a1a;
+    --primary-hover: #ff8c38;
+    --primary-light: #33200f;
+    --secondary: #4096ff;
+    --secondary-light: #12233c;
+    --bg: #111318;
+    --card-bg: #1a1d23;
+    --text: #e8eaee;
+    --text-secondary: #a3adb9;
+    --text-muted: #6e7883;
+    --border: #2d323b;
+    --border-light: #232830;
+    --success: #4ade80;
+    --success-light: #16301f;
+    --warning: #fbbf24;
+    --warning-light: #322810;
+    --error: #f87171;
+    --error-light: #381c1c;
+    --shadow-sm: 0 1px 2px rgba(0,0,0,0.4);
+    --shadow: 0 2px 8px rgba(0,0,0,0.45);
+    --shadow-lg: 0 8px 24px rgba(0,0,0,0.55);
+    --code-bg: #16181f;
+    --code-fg: #cdd6f4;
+    --code-key: #89b4fa;
+    --code-str: #a6e3a1;
+    --code-num: #fab387;
+    --code-bool: #cba6f7;
+    --code-punct: #7f849c;
+}
+
+/* ---------------- 原型外壳变量 ---------------- */
+body {
+    --p-bg: #eef1f6;
+    --p-panel: #ffffff;
+    --p-panel-2: #f7f9fc;
+    --p-text: #1a1a2e;
+    --p-muted: #6b7280;
+    --p-border: #dde3ea;
+    --p-dot: #d7dce4;
+    --p-accent: #FF6A00;
+    --p-shadow: 0 18px 44px rgba(15,23,42,.13);
+}
+body.ui-dark {
+    --p-bg: #0b0d11;
+    --p-panel: #14181e;
+    --p-panel-2: #1a1f27;
+    --p-text: #e8eaee;
+    --p-muted: #8b95a3;
+    --p-border: #262c36;
+    --p-dot: #242a33;
+    --p-accent: #ff7a1a;
+    --p-shadow: 0 20px 50px rgba(0,0,0,.55);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+    background: var(--p-bg);
+    color: var(--p-text);
+    font-family: var(--font);
+    font-size: 14px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font-family: inherit; }
+button { cursor: pointer; }
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible { outline: 2px solid var(--p-accent); outline-offset: 2px; }
+a { color: var(--secondary); }
+
+/* ---------------- 原型整体布局 ---------------- */
+.proto { display: flex; min-height: 100vh; }
+.proto-nav {
+    width: 252px; flex: 0 0 252px;
+    position: sticky; top: 0; height: 100vh; overflow-y: auto;
+    background: var(--p-panel);
+    border-right: 1px solid var(--p-border);
+    padding: 20px 14px 28px;
+    z-index: 8;
+}
+.brand { display: flex; align-items: center; gap: 10px; padding: 0 6px 16px; }
+.brand-logo { width: 34px; height: 34px; border-radius: 9px; overflow: hidden; flex: none; box-shadow: 0 4px 10px rgba(255,106,0,.28); }
+.brand-name { font-size: 13.5px; font-weight: 700; line-height: 1.25; }
+.brand-sub { font-size: 10.5px; color: var(--p-muted); letter-spacing: .6px; }
+.nav-label {
+    font-size: 10px; font-weight: 700; letter-spacing: .9px;
+    color: var(--p-muted); padding: 14px 8px 6px;
+}
+.nav-link {
+    display: flex; align-items: flex-start; gap: 8px;
+    width: 100%; text-align: left; border: 0; background: none;
+    color: var(--p-text); padding: 7px 8px; border-radius: 6px;
+    font-size: 12.5px; line-height: 1.45;
+}
+.nav-link:hover { background: var(--p-panel-2); color: var(--p-accent); }
+.nav-link.is-on { background: var(--p-panel-2); color: var(--p-accent); font-weight: 600; }
+.nav-num {
+    font-family: var(--mono); font-size: 10px; color: var(--p-muted);
+    flex: 0 0 20px; padding-top: 1px;
+}
+.nav-foot { border-top: 1px solid var(--p-border); margin-top: 14px; padding: 14px 8px 0; font-size: 11px; color: var(--p-muted); line-height: 1.7; }
+.proto-main { flex: 1; min-width: 0; padding: 0 34px 80px; }
+.proto-top { padding: 30px 0 6px; }
+.proto-kicker { font-size: 11px; letter-spacing: 1.4px; color: var(--p-accent); font-weight: 700; }
+.proto-title { font-size: 24px; font-weight: 700; letter-spacing: -.2px; margin: 6px 0 6px; }
+.proto-desc { font-size: 13px; color: var(--p-muted); max-width: 860px; margin: 0; }
+
+/* ---------------- 工具栏 ---------------- */
+.toolbar {
+    position: sticky; top: 0; z-index: 7;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 14px 18px;
+    padding: 12px 0;
+    background: var(--p-bg);
+    border-bottom: 1px solid var(--p-border);
+    margin-bottom: 22px;
+}
+.tool-group { display: flex; align-items: center; gap: 8px; }
+.tool-label { font-size: 11px; font-weight: 600; color: var(--p-muted); letter-spacing: .4px; }
+.seg { display: inline-flex; border: 1px solid var(--p-border); border-radius: 7px; overflow: hidden; background: var(--p-panel); }
+.seg button {
+    border: 0; background: transparent; color: var(--p-muted);
+    font-size: 12px; padding: 5px 11px; line-height: 1.5;
+    border-right: 1px solid var(--p-border);
+}
+.seg button:last-child { border-right: 0; }
+.seg button:hover { color: var(--p-text); background: var(--p-panel-2); }
+.seg button.is-on { background: var(--p-accent); color: #fff; font-weight: 600; }
+.tool-hint { font-size: 11px; color: var(--p-muted); }
+.toolbar .spacer { flex: 1; }
+
+/* ---------------- 章节与画板 ---------------- */
+.intro-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; margin: 18px 0 34px; }
+.intro-card {
+    background: var(--p-panel); border: 1px solid var(--p-border);
+    border-radius: 10px; padding: 16px 18px;
+}
+.intro-card h3 { margin: 0 0 6px; font-size: 13px; }
+.intro-card p { margin: 0; font-size: 12px; color: var(--p-muted); line-height: 1.7; }
+.intro-card code { font-family: var(--mono); font-size: 11px; background: var(--p-panel-2); padding: 1px 5px; border-radius: 4px; }
+
+.matrix-wrap { overflow-x: auto; border: 1px solid var(--p-border); border-radius: 10px; background: var(--p-panel); margin-bottom: 36px; }
+.matrix { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 620px; }
+.matrix th { text-align: left; padding: 10px 14px; background: var(--p-panel-2); color: var(--p-muted); font-size: 10.5px; letter-spacing: .5px; border-bottom: 1px solid var(--p-border); }
+.matrix td { padding: 9px 14px; border-bottom: 1px solid var(--p-border); color: var(--p-text); }
+.matrix tr:last-child td { border-bottom: 0; }
+.matrix code { font-family: var(--mono); font-size: 10.5px; color: var(--p-accent); }
+
+.board { padding: 30px 0 8px; border-top: 1px solid var(--p-border); }
+.board:first-child { border-top: 0; }
+.board-head { display: flex; gap: 20px; justify-content: space-between; align-items: flex-start; margin-bottom: 14px; }
+.board-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.board-index { font-family: var(--mono); font-size: 11px; font-weight: 700; color: #fff; background: var(--p-accent); border-radius: 5px; padding: 1px 7px; }
+.board-title { font-size: 18px; font-weight: 700; margin: 0; letter-spacing: -.2px; }
+.board-req { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.req-chip { font-family: var(--mono); font-size: 10px; color: var(--p-accent); background: var(--p-panel); border: 1px solid var(--p-border); border-radius: 20px; padding: 1px 8px; }
+.board-desc { font-size: 12.5px; color: var(--p-muted); margin: 7px 0 0; max-width: 820px; line-height: 1.7; }
+.board-side { font-size: 11px; color: var(--p-muted); text-align: right; flex: none; line-height: 1.7; }
+.board-side b { color: var(--p-text); font-weight: 600; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.chip {
+    font-size: 10.5px; padding: 1px 8px; border-radius: 20px;
+    background: var(--p-panel); border: 1px solid var(--p-border); color: var(--p-muted);
+}
+.chip.hot { border-color: color-mix(in srgb, var(--p-accent) 45%, var(--p-border)); color: var(--p-accent); }
+
+.board-stage {
+    position: relative;
+    background-color: var(--p-panel-2);
+    background-image: radial-gradient(var(--p-dot) 1px, transparent 1px);
+    background-size: 16px 16px;
+    border: 1px solid var(--p-border);
+    border-radius: 12px;
+    padding: 20px;
+    overflow-x: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+.board-stage.is-sheet { background-image: none; background: var(--p-panel); }
+.artboard {
+    width: var(--board-w, 1280px);
+    flex: none;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--p-border);
+    box-shadow: var(--p-shadow);
+    background: var(--bg);
+}
+.artboard-group { width: var(--board-w, 1280px); flex: none; display: flex; flex-direction: column; gap: 6px; }
+.artboard-group > .theme-tag { padding-left: 4px; }
+.artboard.is-sheet-board { background: var(--bg); }
+.query-drawer.in-sheet {
+    position: static; width: 100%; height: auto; min-height: 0;
+    border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow);
+}
+.query-drawer.in-sheet .code-block { max-height: 330px; }
+.history-list { display: flex; flex-direction: column; gap: 8px; }
+.history-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 9px 12px; border: 1px solid var(--border-light); border-radius: var(--radius); }
+.history-main { min-width: 0; font-size: 11.5px; line-height: 1.7; }
+.history-main code { padding: 1px 5px; border-radius: 4px; background: var(--border-light); color: var(--text); }
+.history-sub { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 620px; }
+.history-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.history-time { font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
+
+.theme-tag {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 10.5px; color: var(--p-muted);
+    padding-left: 2px;
+}
+.theme-tag i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: .5; }
+.win-bar {
+    height: 34px; display: flex; align-items: center; gap: 10px;
+    padding: 0 12px; background: var(--p-panel-2);
+    border-bottom: 1px solid var(--p-border);
+}
+.win-dots { display: flex; gap: 6px; }
+.win-dots i { width: 9px; height: 9px; border-radius: 50%; background: #d6dbe3; }
+.win-dots i:nth-child(1) { background: #ff6058; }
+.win-dots i:nth-child(2) { background: #ffbd2e; }
+.win-dots i:nth-child(3) { background: #28c840; }
+.win-url {
+    flex: 1; max-width: 460px; margin: 0 auto;
+    height: 22px; display: flex; align-items: center; justify-content: center;
+    font-size: 10.5px; color: var(--p-muted);
+    background: var(--p-panel); border: 1px solid var(--p-border); border-radius: 5px;
+}
+.win-dim { font-family: var(--mono); font-size: 10px; color: var(--p-muted); padding-right: 4px; }
+.artboard.theme-dark .win-bar { background: #1a1f27; border-bottom-color: #262c36; }
+.artboard.theme-dark .win-url { background: #14181e; border-color: #262c36; color: #8b95a3; }
+.artboard.theme-dark .win-dim { color: #8b95a3; }
+
+/* ============================================================
+ *  产品界面（画板内），类名与 templates/index.html 对齐
+ * ============================================================ */
+.screen {
+    position: relative;
+    width: var(--board-w, 1280px);
+    min-height: 760px;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 14px;
+    line-height: 1.6;
+    container-type: inline-size;
+    container-name: screen;
+}
+.screen.is-fixed { height: var(--screen-h, 860px); min-height: 0; overflow: hidden; }
+.screen.is-fixed > .app { height: 100%; }
+.app { display: flex; flex-direction: column; min-height: 760px; background: var(--bg); }
+.screen.is-fixed .app { min-height: 0; }
+
+.header {
+    display: flex; align-items: center; justify-content: space-between;
+    height: 56px; padding: 0 24px 0 16px;
+    background: var(--card-bg); border-bottom: 1px solid var(--border);
+    flex-shrink: 0; z-index: 10;
+}
+.tabs { display: flex; align-self: stretch; }
+.tab {
+    display: inline-flex; align-items: center; padding: 0 20px;
+    font-size: 14px; font-weight: 500; color: var(--text-secondary);
+    background: none; border: 0; border-bottom: 2px solid transparent;
+    white-space: nowrap; cursor: pointer; transition: all .18s;
+}
+.tab:hover { color: var(--primary); }
+.tab.active { color: var(--primary); border-bottom-color: var(--primary); }
+.tab:disabled { opacity: .4; cursor: not-allowed; }
+.header-right { display: flex; align-items: center; gap: 14px; }
+.version-badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 12px; border-radius: 20px;
+    font-size: 13px; font-weight: 500;
+    background: var(--border-light); color: var(--text-muted);
+}
+.version-status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
+.version-status-dot[data-tone="error"] { background: var(--error); }
+.version-status-dot[data-tone="accent"] { background: var(--primary); }
+.header-icon-btn {
+    width: 32px; height: 32px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 16px; color: var(--text-secondary);
+    background: none; border: none;
+}
+.header-icon-btn:hover { background: var(--primary-light); color: var(--primary); }
+.connection-badge {
+    display: flex; align-items: center; gap: 6px;
+    padding: 4px 12px; border-radius: 20px;
+    font-size: 13px; font-weight: 500;
+}
+.connection-badge.connected { background: var(--success-light); color: var(--success); }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); }
+
+.main-layout { display: flex; flex: 1; min-height: 0; }
+.sidebar {
+    width: 280px; flex: 0 0 280px;
+    background: var(--card-bg); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; overflow: hidden;
+}
+.sidebar-section { padding: 16px; border-bottom: 1px solid var(--border-light); }
+.sidebar-section h3 {
+    font-size: 12px; font-weight: 600; color: var(--text-muted);
+    text-transform: uppercase; letter-spacing: .5px; margin: 0 0 12px;
+}
+.btn-block { width: 100%; justify-content: center; }
+.connection-list { padding: 0 8px 8px; }
+.connection-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 10px; border-radius: var(--radius-sm);
+    cursor: pointer; font-size: 13px;
+}
+.connection-item:hover { background: var(--primary-light); }
+.connection-item.active { background: var(--primary-light); color: var(--primary); font-weight: 600; }
+.tree-caret { width: 12px; font-size: 10px; color: var(--text-muted); text-align: center; }
+.connection-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 3px var(--success-light); flex: none; }
+.connection-info { flex: 1; min-width: 0; }
+.connection-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connection-endpoint { font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collection-section { margin: 2px 0 6px 17px; padding-left: 10px; border-left: 2px solid var(--border-light); }
+.collection-section-title { font-size: 10.5px; font-weight: 600; color: var(--text-muted); letter-spacing: .5px; padding: 6px 0 2px; text-transform: uppercase; }
+.sidebar-search {
+    width: 100%; padding: 6px 10px; font-size: 12px;
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--card-bg); color: var(--text); margin: 4px 0; outline: none;
+}
+.collection-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 9px 11px; border-radius: var(--radius-sm);
+    font-size: 13px; color: var(--text); cursor: pointer;
+}
+.collection-item:hover { background: var(--primary-light); }
+.collection-item.active { background: var(--primary-light); color: var(--primary); font-weight: 600; }
+.collection-icon { font-size: 13px; opacity: .7; }
+.collection-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collection-count { font-size: 10.5px; color: var(--text-muted); }
+.embedding-section { margin-top: auto; padding: 12px 16px; border-top: 1px solid var(--border-light); border-bottom: 0; }
+.embedding-header { display: flex; align-items: center; justify-content: space-between; }
+.embedding-header h3 { margin: 0; }
+.embedding-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--radius-sm); }
+.embedding-item:hover { background: var(--primary-light); }
+.embedding-icon { font-size: 14px; opacity: .7; }
+.embedding-info { flex: 1; min-width: 0; }
+.embedding-name { font-size: 12.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.embedding-meta { font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.content { flex: 1; min-width: 0; background: var(--bg); display: flex; flex-direction: column; }
+.tab-content { padding: 24px; }
+.screen.is-fixed .content { min-height: 0; overflow: hidden; }
+.screen.is-fixed .tab-content { flex: 1; overflow-y: auto; }
+
+/* ---- 卡片 / 网格 ---- */
+.card { background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow-sm); border: 1px solid var(--border); margin-bottom: 16px; }
+.card-header { padding: 16px 20px; border-bottom: 1px solid var(--border-light); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.card-title { font-size: 15px; font-weight: 600; }
+.card-body { padding: 20px; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.search-grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; align-items: start; }
+.results-table { min-width: 536px; }
+.results-table th, .results-table td { padding: 8px 9px; }
+.results-table td { white-space: nowrap; }
+.results-table td.cell-title { white-space: normal; min-width: 132px; max-width: 190px; line-height: 1.5; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.stat-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow-sm); }
+.stat-label { font-size: 11.5px; color: var(--text-muted); letter-spacing: .3px; margin-bottom: 6px; }
+.stat-value { font-size: 23px; font-weight: 700; color: var(--text); line-height: 1.25; }
+.stat-sub { font-size: 11.5px; color: var(--text-secondary); margin-top: 4px; }
+
+/* ---- 按钮 ---- */
+.btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 8px 16px; border-radius: var(--radius-sm);
+    font-size: 13px; font-weight: 500; cursor: pointer;
+    border: 1px solid transparent; transition: all .15s;
+    font-family: inherit; white-space: nowrap;
+}
+.btn-primary { background: var(--primary); color: #fff; }
+.btn-primary:hover { background: var(--primary-hover); }
+.btn-secondary { background: var(--card-bg); color: var(--text); border-color: var(--border); }
+.btn-secondary:hover { border-color: var(--primary); color: var(--primary); }
+.btn-ghost { background: transparent; color: var(--text-secondary); }
+.btn-ghost:hover { color: var(--primary); background: var(--primary-light); }
+.btn-sm { padding: 4px 10px; font-size: 12px; }
+.btn-xs { padding: 2px 8px; font-size: 11px; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn .ic { font-size: 12px; opacity: .9; }
+.btn-split { display: inline-flex; }
+.btn-split .btn-primary { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
+.btn-split .btn-caret { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; border-left: 1px solid rgba(255,255,255,.28); padding-left: 8px; padding-right: 8px; }
+.btn-link { background: none; border: 0; padding: 0; color: var(--secondary); font-size: 12px; }
+.btn-link:hover { text-decoration: underline; }
+
+/* ---- 表单 ---- */
+.form-group { margin-bottom: 14px; }
+.form-label { display: block; font-size: 12.5px; font-weight: 500; margin-bottom: 6px; color: var(--text); }
+.form-input, .form-select, .form-textarea {
+    width: 100%; padding: 7px 11px;
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-size: 12.5px; font-family: inherit; outline: none;
+    background: var(--card-bg); color: var(--text);
+    transition: border-color .18s;
+}
+.form-input:focus, .form-select:focus, .form-textarea:focus { border-color: var(--primary); }
+.form-hint { font-size: 11.5px; color: var(--text-muted); margin-top: 4px; line-height: 1.6; }
+.form-row { display: flex; align-items: center; gap: 8px; }
+.check-row { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text); }
+.check-row input { accent-color: var(--primary); }
+
+/* ---- 表格 ---- */
+.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+.data-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.data-table th {
+    text-align: left; padding: 9px 12px; background: var(--bg);
+    font-weight: 600; color: var(--text-secondary);
+    border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+.data-table td { padding: 9px 12px; border-bottom: 1px solid var(--border-light); vertical-align: middle; }
+.data-table tr:last-child td { border-bottom: 0; }
+.data-table tr:hover td { background: color-mix(in srgb, var(--primary) 4%, transparent); }
+.data-table tr.row-highlight td { background: var(--primary-light); }
+.row-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.tag { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 10.5px; font-weight: 500; white-space: nowrap; }
+.tag-blue { background: var(--secondary-light); color: var(--secondary); }
+.tag-green { background: var(--success-light); color: var(--success); }
+.tag-orange { background: var(--primary-light); color: var(--primary); }
+.tag-gray { background: var(--border-light); color: var(--text-muted); }
+.tag-red { background: var(--error-light); color: var(--error); }
+.tag-warn { background: var(--warning-light); color: var(--warning); }
+.mono { font-family: var(--mono); }
+.muted { color: var(--text-muted); }
+.text-sm { font-size: 12px; }
+
+/* ---- 分数条 / 采样提示 ---- */
+.score-bar { display: flex; align-items: center; gap: 8px; }
+.score-bar-track { flex: 1; height: 6px; background: var(--border-light); border-radius: 3px; overflow: hidden; min-width: 48px; }
+.score-bar-fill { height: 100%; border-radius: 3px; }
+.sample-notice {
+    display: flex; align-items: flex-start; gap: 8px;
+    padding: 10px 12px; margin-bottom: 12px;
+    border: 1px solid var(--warning); border-radius: var(--radius);
+    background: var(--warning-light); color: var(--warning);
+    font-size: 11.5px; line-height: 1.65;
+}
+.sample-notice.info { border-color: var(--secondary); background: var(--secondary-light); color: var(--secondary); }
+.sample-notice strong { font-weight: 600; }
+.replay-bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    padding: 9px 12px; margin-bottom: 12px;
+    border: 1px solid var(--border); border-radius: var(--radius);
+    background: var(--card-bg); font-size: 11.5px; color: var(--text-secondary);
+}
+.replay-bar code { padding: 1px 6px; border-radius: 4px; background: var(--border-light); color: var(--text); font-family: var(--mono); }
+.replay-params { flex: 1 1 240px; min-width: 160px; font-family: var(--mono); font-size: 10.5px; padding: 5px 8px; }
+.empty-state { text-align: center; padding: 44px 24px; }
+.empty-state-icon { font-size: 40px; margin-bottom: 10px; line-height: 1; }
+.empty-state-title { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+.empty-state-desc { font-size: 12.5px; color: var(--text-muted); line-height: 1.7; }
+.empty-actions { display: flex; justify-content: center; gap: 8px; margin-top: 14px; }
+
+/* ---- 图表 ---- */
+.chart-container { position: relative; height: 300px; padding: 12px; }
+.chart-box { position: relative; height: 210px; margin-top: 4px; padding: 0 4px 22px 34px; }
+.chart-grid { position: absolute; inset: 0 4px 22px 34px; display: flex; flex-direction: column; justify-content: space-between; }
+.chart-grid i { display: block; border-top: 1px dashed var(--border-light); height: 0; }
+.chart-bars { position: relative; height: 100%; display: flex; align-items: flex-end; gap: 9px; z-index: 1; }
+.bar-col { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; gap: 4px; }
+.bar {
+    width: 100%; max-width: 42px; border-radius: 4px 4px 0 0;
+    background: var(--primary); position: relative;
+}
+.bar span {
+    position: absolute; top: -17px; left: 50%; transform: translateX(-50%);
+    font-size: 9.5px; color: var(--text-muted); white-space: nowrap;
+}
+.bar-x { position: absolute; bottom: -20px; left: 0; right: 0; text-align: center; font-size: 9.5px; color: var(--text-muted); }
+.chart-y-title { position: absolute; left: -26px; top: 50%; transform: rotate(-90deg) translateX(50%); font-size: 10px; color: var(--text-muted); white-space: nowrap; }
+.chart-x-title { text-align: center; font-size: 10.5px; color: var(--text-muted); margin-top: 4px; }
+.chart-fallback {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 8px; min-height: 180px; padding: 28px;
+    border: 1px dashed var(--border); border-radius: var(--radius);
+    background: var(--bg); text-align: center;
+}
+.chart-fallback .cf-icon { font-size: 26px; opacity: .6; }
+.chart-fallback .cf-title { font-size: 13px; font-weight: 600; }
+.chart-fallback .cf-desc { font-size: 11.5px; color: var(--text-muted); max-width: 420px; line-height: 1.7; }
+.scatter-wrap { position: relative; padding: 6px 6px 0 10px; }
+.scatter-svg { width: 100%; height: auto; display: block; }
+.scatter-svg .axis { stroke: var(--border); stroke-width: 1; }
+.scatter-svg .grid { stroke: var(--border-light); stroke-width: 1; stroke-dasharray: 3 4; }
+.scatter-svg .axis-text { fill: var(--text-muted); font-size: 10px; font-family: var(--font); }
+.scatter-svg .pt { fill: rgba(255,106,0,.58); stroke: rgba(255,106,0,.9); stroke-width: 1; }
+.scatter-svg .pt-sel { fill: var(--primary); stroke: var(--card-bg); stroke-width: 2.5; }
+.scatter-svg .halo { fill: none; stroke: var(--primary); stroke-width: 1.5; opacity: .55; }
+.scatter-svg .sel-label { fill: var(--card-bg); stroke: var(--border); }
+.scatter-svg .sel-label-text { fill: var(--text); font-size: 10.5px; font-family: var(--mono); }
+
+/* ============================================================
+ *  弹层 / 设置弹窗（对应 settings.css）
+ * ============================================================ */
+.screen-overlay {
+    position: absolute; inset: 0; z-index: 40;
+    background: rgba(0,0,0,.4); backdrop-filter: blur(2px);
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px;
+}
+[data-theme="dark"] .screen-overlay { background: rgba(0,0,0,.62); }
+.dvm-settings-modal {
+    width: 600px; max-width: 100%; height: 640px;
+    background: var(--card-bg); border-radius: var(--radius);
+    box-shadow: var(--shadow-lg);
+    display: flex; flex-direction: column; overflow: hidden;
+}
+.dvm-settings-header {
+    padding: 18px 22px; border-bottom: 1px solid var(--border-light);
+    display: flex; align-items: center; justify-content: space-between; flex: none;
+}
+.dvm-settings-title { font-size: 16px; font-weight: 600; }
+.dvm-settings-close { background: none; border: none; font-size: 20px; color: var(--text-muted); padding: 2px 4px; line-height: 1; }
+.dvm-settings-close:hover { color: var(--text); }
+.dvm-settings-body { display: flex; flex: 1; min-height: 0; }
+.dvm-settings-nav {
+    width: 136px; flex: 0 0 136px; padding: 12px 8px;
+    border-right: 1px solid var(--border-light);
+    display: flex; flex-direction: column; gap: 4px;
+}
+.dvm-settings-nav-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 9px 12px; border-radius: var(--radius-sm);
+    background: none; border: none; cursor: pointer;
+    font-size: 13px; color: var(--text-secondary);
+    text-align: left; font-family: var(--font);
+}
+.dvm-settings-nav-item:hover { background: var(--bg); color: var(--text); }
+.dvm-settings-nav-item.active { background: var(--primary-light); color: var(--primary); font-weight: 600; }
+.dvm-settings-content { flex: 1; min-width: 0; padding: 18px 22px 22px; overflow-y: auto; }
+.dvm-group-title {
+    font-size: 11.5px; font-weight: 600; color: var(--text-muted);
+    letter-spacing: .5px; margin: 0 0 10px;
+}
+.dvm-group-title:not(:first-child) { margin-top: 20px; }
+.dvm-about-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 14px; background: var(--bg); border-radius: var(--radius);
+}
+.dvm-about-version { font-size: 13.5px; font-weight: 600; }
+.dvm-version-tag { color: var(--primary); font-family: var(--mono); }
+.dvm-update-status { font-size: 11.5px; margin-top: 3px; color: var(--text-muted); line-height: 1.5; }
+.dvm-update-status.err { color: var(--error); }
+.dvm-update-status.ok { color: var(--success); }
+.dvm-update-status.new { color: var(--primary); font-weight: 600; }
+.dvm-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    padding: 6px 12px; border-radius: var(--radius-sm);
+    font-size: 12px; font-weight: 500; cursor: pointer;
+    border: 1px solid transparent; white-space: nowrap; font-family: var(--font);
+}
+.dvm-btn-primary { background: var(--primary); color: #fff; }
+.dvm-btn-primary:hover { background: var(--primary-hover); }
+.dvm-btn-secondary { background: var(--card-bg); color: var(--text); border-color: var(--border); }
+.dvm-btn-secondary:hover { border-color: var(--primary); color: var(--primary); }
+.dvm-btn-sm { padding: 4px 9px; font-size: 11.5px; }
+.dvm-badge {
+    display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px;
+    border-radius: 4px; font-size: 10px; font-weight: 500; line-height: 1.6;
+    background: var(--border-light); color: var(--text-muted); white-space: nowrap;
+}
+.dvm-badge.ok { background: var(--success-light); color: var(--success); }
+.dvm-badge.warn { background: var(--warning-light); color: var(--warning); }
+.dvm-badge.err { background: var(--error-light); color: var(--error); }
+.dvm-badge.info { background: var(--secondary-light); color: var(--secondary); }
+.dvm-note {
+    display: flex; gap: 7px; padding: 8px 10px; border-radius: 5px;
+    font-size: 11.5px; line-height: 1.65; border: 1px solid transparent;
+    background: var(--bg); color: var(--text-secondary);
+}
+.dvm-note.warn { background: var(--warning-light); color: var(--warning); }
+.dvm-note.err { background: var(--error-light); color: var(--error); }
+.dvm-note.info { background: var(--secondary-light); color: var(--secondary); }
+.dvm-note .ic { flex: none; }
+.dvm-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.dvm-link-list { display: flex; flex-direction: column; gap: 6px; }
+.dvm-link-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--card-bg); font-size: 12px; color: var(--text);
+}
+.dvm-link-item:hover { border-color: var(--primary); color: var(--primary); }
+.dvm-link-arrow { color: var(--text-muted); font-size: 11px; }
+.gate-banner {
+    display: flex; align-items: flex-start; gap: 8px;
+    padding: 9px 10px; margin-bottom: 12px;
+    border-radius: 6px; background: var(--warning-light);
+    border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+    color: var(--warning); font-size: 11.5px; line-height: 1.65;
+}
+.gate-banner .gb-ic { flex: none; }
+.gate-banner b { font-weight: 600; }
+.gate-banner .btn-link { color: var(--warning); font-weight: 600; text-decoration: underline; }
+
+/* ---- 更新错误卡（新增组件） ---- */
+.update-error-card {
+    margin-top: 10px; padding: 12px 13px;
+    border: 1px solid color-mix(in srgb, var(--error) 32%, var(--border));
+    border-left: 3px solid var(--error);
+    border-radius: var(--radius); background: var(--card-bg);
+}
+.uec-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 5px; }
+.uec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--error); flex: none; }
+.uec-title { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.uec-code {
+    font-family: var(--mono); font-size: 10px; color: var(--error);
+    background: var(--error-light); border-radius: 4px; padding: 0 5px;
+}
+.uec-msg { margin: 0; font-size: 11.5px; color: var(--error); line-height: 1.65; }
+.uec-meta {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px;
+    margin: 10px 0; padding: 8px 0;
+    border-top: 1px solid var(--border-light); border-bottom: 1px solid var(--border-light);
+}
+.uec-meta div { min-width: 0; }
+.uec-meta dt { font-size: 10px; color: var(--text-muted); margin: 0 0 1px; }
+.uec-meta dd { margin: 0; font-size: 11px; color: var(--text); word-break: break-all; line-height: 1.5; }
+.uec-meta dd.warn { color: var(--warning); }
+.uec-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.uec-url {
+    display: flex; gap: 6px; align-items: center; margin-top: 8px;
+}
+.uec-url input {
+    flex: 1; min-width: 0; font-family: var(--mono); font-size: 10px;
+    padding: 5px 8px; border: 1px solid var(--error); border-radius: 5px;
+    background: var(--error-light); color: var(--error);
+}
+
+/* ---- 右下角更新浮窗（沿用 index.html） ---- */
+.update-widget { position: absolute; right: 24px; bottom: 24px; width: 320px; z-index: 30; }
+.update-widget.in-sheet { position: static; width: 320px; margin: 0 auto; }
+.update-full {
+    background: var(--card-bg); border: 1px solid var(--border);
+    border-radius: var(--radius); box-shadow: var(--shadow-lg); overflow: hidden;
+}
+.update-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 0; }
+.update-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); flex: none; }
+.update-widget.is-error .update-dot { background: var(--error); }
+.update-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.update-icon-btn { background: none; border: none; cursor: pointer; color: var(--text-muted); font-size: 15px; line-height: 1; padding: 2px 4px; border-radius: 4px; }
+.update-icon-btn:hover { color: var(--text); background: var(--border-light); }
+.update-body { padding: 6px 12px 0; font-size: 12px; color: var(--text-secondary); }
+.update-error-text { line-height: 1.55; word-break: break-word; }
+.update-hint { margin-top: 6px; font-size: 11px; line-height: 1.55; color: var(--warning); }
+.update-meta { margin-top: 4px; font-size: 11px; color: var(--text-muted); }
+.update-expand { background: none; border: none; padding: 2px 0 0; font-size: 11px; color: var(--secondary); }
+.update-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px 12px; }
+.update-actions .btn { padding: 4px 10px; font-size: 11.5px; }
+.update-capsule {
+    display: flex; align-items: center; gap: 8px; width: max-content; max-width: 100%;
+    height: 40px; padding: 0 12px 0 14px; margin-left: auto;
+    background: var(--card-bg); border: 1px solid var(--border);
+    border-radius: 20px; box-shadow: var(--shadow-lg);
+    color: var(--text-secondary); font-size: 12.5px;
+}
+.update-capsule:hover { border-color: var(--primary); color: var(--text); }
+.update-capsule-shrink { color: var(--text-muted); font-size: 12px; }
+.update-ball {
+    width: 40px; height: 40px; border-radius: 50%; margin-left: auto;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--card-bg); border: 1px solid var(--border); box-shadow: var(--shadow-lg);
+}
+.update-ball .update-dot { width: 10px; height: 10px; }
+
+/* ---- 诊断信息 ---- */
+.diag-modal {
+    width: 720px; max-width: 100%; height: 600px;
+    background: var(--card-bg); border-radius: var(--radius);
+    box-shadow: var(--shadow-lg); display: flex; flex-direction: column; overflow: hidden;
+}
+.diag-head { padding: 16px 20px; border-bottom: 1px solid var(--border-light); display: flex; align-items: center; gap: 10px; }
+.diag-title { font-size: 15px; font-weight: 600; flex: 1; }
+.diag-body { flex: 1; min-height: 0; padding: 16px 20px; display: flex; flex-direction: column; gap: 10px; }
+.diag-note { display: flex; gap: 7px; padding: 8px 10px; border-radius: 6px; background: var(--secondary-light); color: var(--secondary); font-size: 11.5px; line-height: 1.65; }
+.diag-json { flex: 1; min-height: 0; margin: 0; overflow: auto; }
+.json-view {
+    background: var(--code-bg); color: var(--code-fg);
+    padding: 14px; border-radius: var(--radius-sm);
+    font-family: var(--mono); font-size: 11.5px; line-height: 1.65;
+    white-space: pre; overflow: auto;
+}
+.j-key { color: var(--code-key); }
+.j-str { color: var(--code-str); }
+.j-num { color: var(--code-num); }
+.j-bool { color: var(--code-bool); }
+.j-null { color: var(--code-bool); font-style: italic; }
+.j-punct { color: var(--code-punct); }
+.diag-foot { padding: 12px 20px; border-top: 1px solid var(--border-light); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.diag-foot .spacer { flex: 1; }
+.diag-fallback { padding: 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
+.diag-fallback textarea {
+    width: 100%; min-height: 150px; resize: vertical; margin-top: 8px;
+    font-family: var(--mono); font-size: 10.5px; line-height: 1.6;
+    background: var(--code-bg); color: var(--code-fg); border: 1px solid var(--border);
+    border-radius: 5px; padding: 10px;
+}
+
+/* ---- 代码片段抽屉 ---- */
+.drawer-overlay { position: absolute; inset: 0; z-index: 45; background: rgba(0,0,0,.38); backdrop-filter: blur(1.5px); }
+[data-theme="dark"] .drawer-overlay { background: rgba(0,0,0,.6); }
+.query-drawer {
+    position: absolute; top: 0; right: 0; bottom: 0; width: 600px; max-width: 92%;
+    background: var(--card-bg); border-left: 1px solid var(--border);
+    box-shadow: -18px 0 40px rgba(0,0,0,.18);
+    display: flex; flex-direction: column; z-index: 46;
+}
+.qd-head { padding: 16px 20px; border-bottom: 1px solid var(--border-light); display: flex; align-items: flex-start; gap: 10px; }
+.qd-title { font-size: 15px; font-weight: 600; }
+.qd-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
+.qd-close { margin-left: auto; background: none; border: 0; color: var(--text-muted); font-size: 20px; line-height: 1; padding: 2px 4px; }
+.qd-meta { padding: 12px 20px 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.qd-meta .chip { background: var(--bg); }
+.qd-tabs { display: flex; gap: 4px; padding: 12px 20px 0; border-bottom: 1px solid var(--border-light); }
+.qd-tab {
+    border: 0; background: none; color: var(--text-muted); font-size: 12.5px;
+    padding: 7px 10px 8px; border-bottom: 2px solid transparent; font-family: var(--mono);
+}
+.qd-tab:hover { color: var(--text); }
+.qd-tab.is-on { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
+.qd-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 14px 20px; gap: 10px; overflow: auto; }
+.qd-notice { display: flex; gap: 7px; padding: 8px 10px; border-radius: 6px; background: var(--success-light); color: var(--success); font-size: 11.5px; line-height: 1.6; }
+.qd-notice.warn { background: var(--warning-light); color: var(--warning); }
+.qd-notice.err { background: var(--error-light); color: var(--error); }
+.code-block {
+    margin: 0; padding: 14px 16px; border-radius: var(--radius-sm);
+    background: var(--code-bg); color: var(--code-fg);
+    font-family: var(--mono); font-size: 11.5px; line-height: 1.7;
+    overflow: auto; white-space: pre; flex: 1; min-height: 240px;
+}
+.code-block .c { color: #6c7086; }
+.code-block .k { color: #cba6f7; }
+.code-block .s { color: #a6e3a1; }
+.code-block .n { color: #fab387; }
+.code-block .f { color: #89b4fa; }
+.code-block .v { color: #f9e2af; }
+.qd-foot { padding: 12px 20px; border-top: 1px solid var(--border-light); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.qd-foot .qd-hint { flex: 1; min-width: 180px; font-size: 10.5px; color: var(--text-muted); line-height: 1.6; }
+.qd-foot .qd-hint code { font-family: var(--mono); }
+
+/* ---- 查询预设 ---- */
+.preset-list { display: flex; flex-direction: column; gap: 8px; }
+.preset-item {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 12px; border: 1px solid var(--border-light);
+    border-radius: var(--radius); background: var(--card-bg);
+}
+.preset-item:hover { border-color: color-mix(in srgb, var(--primary) 40%, var(--border)); }
+.preset-main { flex: 1; min-width: 0; }
+.preset-name { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.preset-name .tag { flex: none; }
+.preset-meta { margin-top: 3px; font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preset-meta code { font-family: var(--mono); color: var(--text-secondary); background: var(--border-light); border-radius: 3px; padding: 0 4px; }
+.preset-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.preset-empty {
+    padding: 22px 16px; text-align: center;
+    border: 1px dashed var(--border); border-radius: var(--radius);
+    background: var(--bg);
+}
+.preset-empty-title { font-size: 12.5px; font-weight: 600; margin-bottom: 4px; }
+.preset-empty-desc { font-size: 11.5px; color: var(--text-muted); }
+.preset-save-modal {
+    width: 460px; max-width: 100%; background: var(--card-bg); border-radius: var(--radius);
+    box-shadow: var(--shadow-lg); overflow: hidden;
+}
+.psm-head { padding: 16px 20px; border-bottom: 1px solid var(--border-light); display: flex; align-items: center; justify-content: space-between; }
+.psm-title { font-size: 15px; font-weight: 600; }
+.psm-body { padding: 18px 20px; }
+.psm-summary { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+.psm-count { float: right; font-size: 10.5px; color: var(--text-muted); font-family: var(--mono); }
+.psm-foot { padding: 12px 20px; border-top: 1px solid var(--border-light); display: flex; justify-content: flex-end; gap: 8px; }
+.confirm-modal { width: 380px; max-width: 100%; background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow-lg); text-align: center; }
+.confirm-body { padding: 26px 26px 6px; }
+.confirm-icon { width: 48px; height: 48px; margin: 0 auto 12px; border-radius: 50%; font-size: 22px; line-height: 48px; background: var(--error-light); color: var(--error); }
+.confirm-title { font-size: 15px; font-weight: 600; margin-bottom: 7px; }
+.confirm-message { font-size: 12.5px; color: var(--text-secondary); line-height: 1.7; word-break: break-word; }
+.confirm-message b { color: var(--text); }
+.confirm-footer { padding: 18px 22px 22px; display: flex; gap: 8px; }
+.confirm-footer .btn { flex: 1; }
+
+/* ---- 导出菜单 / 查询报告 ---- */
+.export-menu {
+    width: 320px; background: var(--card-bg); border: 1px solid var(--border);
+    border-radius: var(--radius); box-shadow: var(--shadow-lg); overflow: hidden;
+}
+.em-head { padding: 10px 12px; border-bottom: 1px solid var(--border-light); font-size: 10.5px; color: var(--text-muted); letter-spacing: .3px; }
+.em-item { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 9px 12px; background: none; border: 0; text-align: left; color: var(--text); font-size: 12px; }
+.em-item:hover { background: var(--primary-light); color: var(--primary); }
+.em-item .em-ic { flex: none; width: 16px; opacity: .7; }
+.em-item small { display: block; color: var(--text-muted); font-size: 10.5px; line-height: 1.5; }
+.em-item:hover small { color: inherit; opacity: .8; }
+.em-foot { padding: 8px 12px; border-top: 1px solid var(--border-light); font-size: 10px; color: var(--text-muted); line-height: 1.6; }
+.report-modal {
+    width: 760px; max-width: 100%; height: 640px; background: var(--card-bg);
+    border-radius: var(--radius); box-shadow: var(--shadow-lg);
+    display: flex; flex-direction: column; overflow: hidden;
+}
+.rm-head { padding: 16px 20px; border-bottom: 1px solid var(--border-light); display: flex; align-items: center; gap: 10px; }
+.rm-title { font-size: 15px; font-weight: 600; flex: 1; }
+.rm-body { flex: 1; min-height: 0; display: flex; }
+.rm-files { width: 210px; flex: none; border-right: 1px solid var(--border-light); padding: 12px; overflow: auto; background: var(--bg); }
+.rm-files-title { font-size: 10px; font-weight: 700; letter-spacing: .6px; color: var(--text-muted); margin-bottom: 8px; }
+.rm-file { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 5px; font-family: var(--mono); font-size: 10.5px; color: var(--text-secondary); }
+.rm-file.is-on { background: var(--card-bg); color: var(--text); border: 1px solid var(--border); }
+.rm-file .fi { opacity: .6; }
+.rm-file small { margin-left: auto; font-size: 9px; color: var(--text-muted); }
+.rm-preview { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.rm-tabs { display: flex; gap: 4px; padding: 10px 16px 0; border-bottom: 1px solid var(--border-light); }
+.rm-tab { border: 0; background: none; font-family: var(--mono); font-size: 11px; color: var(--text-muted); padding: 6px 10px 8px; border-bottom: 2px solid transparent; }
+.rm-tab.is-on { color: var(--primary); border-bottom-color: var(--primary); }
+.rm-doc { flex: 1; overflow: auto; padding: 16px 20px; font-size: 12px; line-height: 1.75; color: var(--text-secondary); }
+.rm-doc h1 { font-size: 17px; color: var(--text); margin: 0 0 4px; }
+.rm-doc h2 { font-size: 12.5px; color: var(--text); margin: 16px 0 4px; padding-bottom: 3px; border-bottom: 1px solid var(--border-light); }
+.rm-doc p { margin: 0 0 6px; }
+.rm-doc code { font-family: var(--mono); font-size: 10.5px; background: var(--border-light); border-radius: 3px; padding: 1px 4px; }
+.rm-doc pre { background: var(--code-bg); color: var(--code-fg); border-radius: 5px; padding: 10px 12px; font-family: var(--mono); font-size: 10.5px; overflow: auto; margin: 6px 0; }
+.rm-doc .rm-warn { color: var(--warning); background: var(--warning-light); border-radius: 5px; padding: 8px 10px; font-size: 11px; }
+.rm-foot { padding: 12px 20px; border-top: 1px solid var(--border-light); display: flex; justify-content: flex-end; gap: 8px; align-items: center; }
+
+/* ---- 可视化点选 ---- */
+.viz-pointbar {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin-top: 10px; padding: 10px 12px;
+    border: 1px solid color-mix(in srgb, var(--primary) 42%, var(--border));
+    border-radius: var(--radius); background: var(--primary-light);
+}
+.vpb-id { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--primary); }
+.vpb-fields { font-size: 11px; color: var(--text-secondary); min-width: 0; }
+.vpb-actions { display: flex; gap: 5px; flex-wrap: wrap; margin-left: auto; }
+.vpb-close { background: none; border: 0; color: var(--text-muted); font-size: 16px; padding: 0 4px; }
+.viz-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.viz-toolbar select, .viz-toolbar input { width: auto; }
+.points-table { margin-top: 12px; }
+.points-table td:first-child { white-space: nowrap; }
+.points-table tr.is-on td { background: var(--primary-light); }
+.view-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-secondary); }
+.view-toggle input { accent-color: var(--primary); }
+.table-scroll { max-height: 260px; overflow: auto; }
+
+/* ---- Toast ---- */
+.toast-container { position: absolute; top: 70px; right: 24px; z-index: 60; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+.toast {
+    padding: 10px 16px; border-radius: var(--radius);
+    box-shadow: var(--shadow-lg); font-size: 12.5px; color: #fff;
+    max-width: 380px; line-height: 1.5;
+    animation: toastIn .25s ease;
+}
+.toast-success { background: var(--success); }
+.toast-error { background: var(--error); }
+.toast-info { background: var(--secondary); }
+.toast-warning { background: var(--warning); }
+@keyframes toastIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.toast-demo { position: static; box-shadow: var(--shadow); }
+.proto-toast {
+    position: fixed; left: 50%; bottom: 30px; z-index: 999;
+    transform: translate(-50%, 10px); opacity: 0; pointer-events: none;
+    padding: 10px 18px; border-radius: 8px; color: #fff;
+    font-size: 12.5px; box-shadow: 0 10px 30px rgba(0,0,0,.22);
+    transition: opacity .18s ease, transform .18s ease;
+    font-family: var(--font);
+}
+.proto-toast.is-show { opacity: 1; transform: translate(-50%, 0); }
+.proto-toast.toast-success { background: #16a34a; }
+.proto-toast.toast-info { background: #1677ff; }
+.proto-toast.toast-error { background: #dc2626; }
+.bar-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-secondary); margin-bottom: 6px; }
+.bar-label { flex: 0 0 70px; font-family: var(--mono); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-track { flex: 1; height: 8px; background: var(--border-light); border-radius: 999px; overflow: hidden; min-width: 60px; }
+.bar-fill { display: block; height: 100%; background: var(--primary); border-radius: 999px; }
+.bar-value { flex: 0 0 auto; font-size: 10.5px; color: var(--text-muted); }
+
+/* ---- 组件状态画板 ---- */
+.sheet-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(540px, 1fr)); gap: 18px; padding: 22px; }
+.sheet-card { min-width: 0; }
+.sheet-label { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); margin-bottom: 8px; }
+.sheet-label b { color: var(--text); font-size: 11.5px; }
+.sheet-canvas {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 18px; color: var(--text);
+    font-family: var(--font); font-size: 14px; line-height: 1.6;
+}
+.sheet-canvas.is-plain { background: var(--card-bg); }
+.sheet-canvas .update-widget.in-sheet { margin: 0; }
+.mini-app { border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
+.mini-app .screen { width: 100%; min-height: 0; height: 460px; }
+.mini-app .screen .header { height: 46px; }
+.mini-app .screen .tab { padding: 0 12px; font-size: 12px; }
+.mini-app .screen .sidebar { width: 200px; flex-basis: 200px; }
+.mini-app .screen .tab-content { padding: 14px; }
+
+/* ---- 响应式：960 画板内 ---- */
+@container screen (max-width: 1050px) {
+    .tab { padding: 0 14px; font-size: 13px; }
+    .header { padding: 0 16px; }
+    .header-right { gap: 10px; }
+    .grid-2 { grid-template-columns: 1fr; }
+    .search-grid { grid-template-columns: 1fr; }
+    .stat-grid { grid-template-columns: repeat(2, 1fr); }
+    .preset-item { align-items: flex-start; }
+    .preset-actions { margin-top: 2px; }
+    .viz-toolbar .viz-filter { width: 190px !important; }
+    .dvm-settings-modal { width: min(600px, calc(100% - 32px)); }
+    .diag-modal { width: min(720px, calc(100% - 32px)); }
+    .query-drawer { width: min(600px, 100%); }
+    .report-modal { width: min(760px, calc(100% - 32px)); }
+    .rm-files { width: 180px; }
+}
+@container screen (max-width: 780px) {
+    .sidebar { width: 224px; flex-basis: 224px; }
+    .tab { padding: 0 10px; }
+    .header-right .version-badge { padding: 4px 8px; }
+    .sheet-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 900px) {
+    .proto-nav { display: none; }
+    .proto-main { padding: 0 18px 60px; }
+    .board-head { flex-direction: column; }
+    .board-side { text-align: left; }
+}
+@media print {
+    .proto-nav, .toolbar { display: none; }
+    .proto-main { padding: 0; }
+    .board-stage { overflow: visible; }
+    .artboard { box-shadow: none; }
+}
+</style>
+</head>
+<body class="theme-light">
+
+<div class="proto">
+    <aside class="proto-nav">
+        <div class="brand">
+            <span class="brand-logo">
+                <svg viewBox="0 0 1024 1024" width="34" height="34" aria-hidden="true">
+                    <defs>
+                        <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
+                            <stop offset="0" stop-color="#FF6A00"/><stop offset="1" stop-color="#ff9500"/>
+                        </linearGradient>
+                    </defs>
+                    <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#brandGrad)"/>
+                    <path d="M360 300 H560 A212 212 0 0 1 560 724 H360 Z" fill="#fff" stroke="#fff" stroke-width="40" stroke-linejoin="round"/>
+                    <path d="M470 392 H560 A120 120 0 0 1 560 632 H470 Z" fill="url(#brandGrad)"/>
+                    <rect x="505" y="432" width="130" height="28" rx="14" fill="#fff"/>
+                    <rect x="505" y="498" width="150" height="28" rx="14" fill="#fff"/>
+                    <rect x="505" y="564" width="130" height="28" rx="14" fill="#fff"/>
+                </svg>
+            </span>
+            <div>
+                <div class="brand-name">DashVector Manager</div>
+                <div class="brand-sub">v1.4.1 页面设计稿</div>
+            </div>
+        </div>
+        <div class="nav-label">设计说明</div>
+        <button class="nav-link is-on" data-goto="intro"><span class="nav-num">·</span><span>范围 / 组件 / 状态矩阵</span></button>
+        <div class="nav-label">页面画板</div>
+        <div id="nav-links"></div>
+        <div class="nav-foot">
+            1280 / 960 两档宽度<br>
+            亮色 / 暗色双态<br>
+            沿用以 <code>templates/index.html</code> 与<br>
+            <code>settings.css</code> 为准的视觉语言
+        </div>
+    </aside>
+
+    <main class="proto-main">
+        <div class="proto-top">
+            <div class="proto-kicker">DESIGN SPEC · 2026-12-17</div>
+            <h1 class="proto-title">DashVector-Manager v1.4.1 页面设计稿</h1>
+            <p class="proto-desc">覆盖更新失败降级与手动下载、诊断信息导出、代码片段、查询预设、查询报告、可视化点选联动，并补齐对应错误态与空态。所有画板可直接切换 1280 / 960 宽度与亮 / 暗主题。</p>
+        </div>
+
+        <div class="toolbar">
+            <div class="tool-group">
+                <span class="tool-label">画板宽度</span>
+                <div class="seg" id="width-seg">
+                    <button data-w="1280" class="is-on">1280</button>
+                    <button data-w="960">960</button>
+                </div>
+            </div>
+            <div class="tool-group">
+                <span class="tool-label">主题</span>
+                <div class="seg" id="theme-seg">
+                    <button data-t="light" class="is-on">亮色</button>
+                    <button data-t="dark">暗色</button>
+                    <button data-t="compare">亮暗并排</button>
+                </div>
+            </div>
+            <div class="tool-group">
+                <span class="tool-label">缩放</span>
+                <div class="seg" id="zoom-seg">
+                    <button data-z="fit" class="is-on">适应</button>
+                    <button data-z="1">100%</button>
+                    <button data-z="0.75">75%</button>
+                </div>
+            </div>
+            <span class="tool-hint" id="tool-hint">11 组画板 · 每个界面同时提供 1280 / 960 布局</span>
+        </div>
+
+        <section id="intro">
+            <div class="intro-grid">
+                <div class="intro-card">
+                    <h3>沿用现有视觉语言</h3>
+                    <p>主色 <code>#FF6A00</code>、卡片 + 1px 边框、<code>8/6px</code> 圆角、系统字体栈与现有阴影层级不变。暗色沿用 <code>settings.css</code> 的 <code>[data-theme="dark"]</code> 调色板，不新增第二套颜色。</p>
+                </div>
+                <div class="intro-card">
+                    <h3>新增组件（9 个）</h3>
+                    <p>更新错误卡、诊断弹窗、片段抽屉、预设条目 / 保存弹窗、报告预览弹窗、导出菜单、点选操作条、采样点列表、图表降级空态。全部复用现有按钮、标签、JSON 代码块样式。</p>
+                </div>
+                <div class="intro-card">
+                    <h3>尺寸与适配</h3>
+                    <p>设置弹窗 <code>600×640</code>（原 580×480，内容区滚动）；片段抽屉右侧 <code>600px</code>；诊断弹窗 <code>720px</code>；报告弹窗 <code>760px</code>。<code>960</code> 档下双栏搜索变单栏、弹层贴边收紧。</p>
+                </div>
+                <div class="intro-card">
+                    <h3>交互基线</h3>
+                    <p>危险操作二次确认；复制类操作必须有成功 / 失败反馈；失败文案来自需求第 3 节；不新增弹窗打断导出与搜索主流程；所有按钮具备 hover / focus 状态。</p>
+                </div>
+            </div>
+
+            <div class="matrix-wrap">
+                <table class="matrix">
+                    <thead>
+                        <tr><th>需求</th><th>用户可见界面</th><th>覆盖画板</th><th>关键状态</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td><code>R-A3 / R-A5</code></td><td>设置 → 更新失败、1.4.0 手动升级提示</td><td>01 / 02</td><td>网络超时、403、404、只读目录、URL 兜底</td></tr>
+                        <tr><td><code>R-A4</code></td><td>诊断信息复制 / 保存</td><td>03</td><td>成功、接口不可用、剪贴板失败</td></tr>
+                        <tr><td><code>R-A3</code></td><td>右下角更新浮窗</td><td>04</td><td>错误、胶囊、浮球、复制诊断</td></tr>
+                        <tr><td><code>R-B1</code></td><td>搜索结果 → 在代码中复现</td><td>05 / 06 / 07</td><td>Python、cURL、维度超限、复制失败</td></tr>
+                        <tr><td><code>R-B2</code></td><td>查询预设</td><td>05 / 08</td><td>列表、空态、保存、重名覆盖、容量提示</td></tr>
+                        <tr><td><code>R-B3</code></td><td>查询报告导出与预览</td><td>09</td><td>导出菜单、完成 toast、README / query.json</td></tr>
+                        <tr><td><code>R-B4</code></td><td>可视化点选联动</td><td>10</td><td>选中、操作条、采样点列表</td></tr>
+                        <tr><td><code>R-A2 / R-B4</code></td><td>空态与降级</td><td>11</td><td>Chart.js 缺失、无结果、跳转失败、复制失败</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <div id="boards"></div>
+    </main>
+</div>
+
+<script>
+/* ============================================================
+ * 原型脚手架：画板数据 -> 渲染；宽度 / 主题 / 缩放控制
+ * ============================================================ */
+
+const NAV_TABS = ['概览', '文档浏览', '向量搜索', '向量可视化', '管理'];
+
+function header(tab, version = '1.4.1', dot = '') {
+    const tabs = NAV_TABS.map(name => {
+        const key = { '概览': 'overview', '文档浏览': 'documents', '向量搜索': 'search', '向量可视化': 'visualize', '管理': 'manage' }[name];
+        return `<button class="tab ${key === tab ? 'active' : ''}">${name}</button>`;
+    }).join('');
+    return `<header class="header">
+        <nav class="tabs">${tabs}</nav>
+        <div class="header-right">
+            <div class="version-badge">v${version}${dot ? `<span class="version-status-dot" data-tone="${dot}"></span>` : ''}</div>
+            <button class="header-icon-btn" title="设置">⚙</button>
+            <div class="connection-badge connected"><span class="status-dot"></span><span>生产环境</span></div>
+        </div>
+    </header>`;
+}
+
+function sidebar(active = 'products') {
+    const collections = [
+        ['products', 'products', '12,480'],
+        ['orders', 'orders', '3,204'],
+        ['faq_docs', 'faq_docs', '860'],
+        ['images_beta', 'images_beta', '—']
+    ];
+    return `<aside class="sidebar">
+        <div class="sidebar-section"><button class="btn btn-primary btn-block">＋ 添加连接</button></div>
+        <div class="sidebar-section" style="padding-bottom:6px;border-bottom:none">
+            <h3 style="margin-bottom:0">连接列表</h3>
+        </div>
+        <div class="connection-list">
+            <div class="connection-item active">
+                <span class="tree-caret">▾</span>
+                <span class="connection-dot"></span>
+                <span class="connection-info">
+                    <span class="connection-name">生产环境</span>
+                    <span class="connection-endpoint">dashvector.cn-beijing.aliyuncs.com</span>
+                </span>
+            </div>
+            <div class="collection-section">
+                <div class="collection-section-title">Collections (4)</div>
+                <input class="sidebar-search" placeholder="搜索集合..." value="">
+                <div class="collection-list">
+                    ${collections.map(([key, label, count]) => `<div class="collection-item ${key === active ? 'active' : ''}">
+                        <span class="collection-icon">▦</span><span class="collection-name">${label}</span><span class="collection-count">${count}</span>
+                    </div>`).join('')}
+                </div>
+            </div>
+        </div>
+        <div class="sidebar-section embedding-section">
+            <div class="embedding-header"><h3>Embedding 模型</h3><button class="header-icon-btn" style="width:22px;height:22px;font-size:14px" title="新增">＋</button></div>
+            <div class="embedding-item">
+                <span class="embedding-icon">◈</span>
+                <span class="embedding-info"><span class="embedding-name">qwen-embed</span><span class="embedding-meta">text-embedding-v3 · 1024 维</span></span>
+            </div>
+            <div class="embedding-item">
+                <span class="embedding-icon">◈</span>
+                <span class="embedding-info"><span class="embedding-name">bge-m3</span><span class="embedding-meta">bge-m3 · 1024 维</span></span>
+            </div>
+        </div>
+    </aside>`;
+}
+
+function appShell({ tab = 'overview', version = '1.4.1', dot = '', content = '', height = null, overlay = '' }) {
+    return `<div class="screen ${height ? 'is-fixed' : ''}" ${height ? `style="--screen-h:${height}px"` : ''}>
+        <div class="app">
+            ${header(tab, version, dot)}
+            <div class="main-layout">
+                ${sidebar()}
+                <main class="content"><div class="tab-content">${content}</div></main>
+            </div>
+        </div>
+        ${overlay}
+    </div>`;
+}
+
+function overviewContent() {
+    return `<div class="stat-grid">
+        <div class="stat-card"><div class="stat-label">集合数量</div><div class="stat-value">4</div><div class="stat-sub">当前连接：生产环境</div></div>
+        <div class="stat-card"><div class="stat-label">文档总数</div><div class="stat-value">16,544</div><div class="stat-sub">最近刷新 16:24</div></div>
+        <div class="stat-card"><div class="stat-label">向量维度</div><div class="stat-value">1024</div><div class="stat-sub">cosine · Float</div></div>
+        <div class="stat-card"><div class="stat-label">健康检查</div><div class="stat-value" style="color:var(--success)">通过</div><div class="stat-sub">2 条提示 · 0 条错误</div></div>
+    </div>
+    <div class="card">
+        <div class="card-header"><span class="card-title">采样画像 · products</span><span class="tag tag-blue">200 条采样</span></div>
+        <div class="card-body">
+            <div class="sample-notice info" style="margin-bottom:14px"><span>ℹ</span><div><strong>随机采样结果，非全量列表。</strong><div style="margin-top:3px">TopK 200 · 方式：随机向量 TopK 近邻 · seed 884213</div></div></div>
+            <div class="grid-2">
+                <div>
+                    <div class="muted text-sm" style="margin-bottom:6px">字段类型分布</div>
+                    <div class="bar-row"><span class="bar-label">category</span><span class="bar-track"><span class="bar-fill" style="width:72%"></span></span><span class="bar-value">string · 72%</span></div>
+                    <div class="bar-row"><span class="bar-label">price</span><span class="bar-track"><span class="bar-fill" style="width:64%"></span></span><span class="bar-value">number · 64%</span></div>
+                    <div class="bar-row"><span class="bar-label">in_stock</span><span class="bar-track"><span class="bar-fill" style="width:51%"></span></span><span class="bar-value">bool · 51%</span></div>
+                </div>
+                <div>
+                    <div class="muted text-sm" style="margin-bottom:6px">健康检查</div>
+                    <div class="dvm-note warn"><span class="ic">⚠</span><span>检测到 2 组近似重复向量，可调整阈值后复检。</span></div>
+                    <div class="dvm-note" style="margin-top:6px"><span class="ic">ℹ</span><span>向量维度与集合声明一致（1024）。</span></div>
+                </div>
+            </div>
+        </div>
+    </div>`;
+}
+
+/* ---- 图表：纯 SVG / CSS 绘制，避免原型依赖 Chart.js ---- */
+function barChart() {
+    const values = [93, 91, 88, 84, 81, 78, 74, 70, 66, 61];
+    return `<div class="chart-box" style="height:200px">
+        <span class="chart-y-title">相似度</span>
+        <div class="chart-grid"><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="chart-bars">
+            ${values.map((v, i) => `<div class="bar-col">
+                <div class="bar" style="height:${v}%;background:${v >= 80 ? 'var(--success)' : v >= 50 ? 'var(--warning)' : 'var(--error)'}"><span>${(v / 100).toFixed(2)}</span></div>
+                <span class="bar-x">#${i + 1}</span>
+            </div>`).join('')}
+        </div>
+    </div>
+    <div class="chart-x-title">结果序号</div>`;
+}
+
+function scatterSvg() {
+    const raw = [];
+    for (let i = 0; i < 46; i++) {
+        const x = 58 + ((i * 137) % 640) + (i % 4) * 4;
+        const y = 44 + ((i * 83) % 268) + (i % 3) * 5;
+        raw.push([x, y]);
+    }
+    const sel = [430, 152];
+    const pts = raw.map(([x, y], i) => `<circle class="pt" cx="${x}" cy="${y}" r="${i % 5 === 0 ? 4.4 : 3.6}"></circle>`).join('');
+    return `<svg class="scatter-svg" viewBox="0 0 720 360" role="img" aria-label="PCA 散点图，已选中 doc-042">
+        <line class="axis" x1="42" y1="330" x2="700" y2="330"></line>
+        <line class="axis" x1="42" y1="30" x2="42" y2="330"></line>
+        ${[0, 1, 2, 3].map(i => `<line class="grid" x1="42" y1="${72 + i * 64}" x2="700" y2="${72 + i * 64}"></line>`).join('')}
+        <text class="axis-text" x="8" y="182" transform="rotate(-90 8 182)">主成分 2 (18.7%)</text>
+        <text class="axis-text" x="360" y="350" text-anchor="middle">主成分 1 (41.2%)</text>
+        ${pts}
+        <circle class="halo" cx="${sel[0]}" cy="${sel[1]}" r="13"></circle>
+        <circle class="halo" cx="${sel[0]}" cy="${sel[1]}" r="19" style="opacity:.22"></circle>
+        <circle class="pt-sel" cx="${sel[0]}" cy="${sel[1]}" r="6.5"></circle>
+        <rect class="sel-label" x="${sel[0] + 14}" y="${sel[1] - 14}" width="76" height="24" rx="5"></rect>
+        <text class="sel-label-text" x="${sel[0] + 22}" y="${sel[1] + 2}">doc-042</text>
+    </svg>`;
+}
+
+/* ============================================================
+ * 共享组件片段
+ * ============================================================ */
+function updateErrorCard({ code, msg, retryable = true, readonly = false, urlFail = false, checked = '2026-12-17 16:30' }) {
+    return `<div class="update-error-card">
+        <div class="uec-head">
+            <span class="uec-dot"></span>
+            <span class="uec-title">检查更新失败</span>
+            <code class="uec-code">${code}</code>
+            <span class="tag ${retryable ? 'tag-orange' : 'tag-gray'}">${retryable ? '可重试' : '不可重试'}</span>
+        </div>
+        <p class="uec-msg">${msg}</p>
+        <dl class="uec-meta">
+            <div><dt>当前版本</dt><dd>v1.4.0</dd></div>
+            <div><dt>更新源</dt><dd>github.com/dqget/<br>DashVector-Manager</dd></div>
+            <div><dt>上次检查</dt><dd>${checked}</dd></div>
+            <div><dt>自动更新</dt><dd class="${readonly ? 'warn' : ''}">${readonly ? '不可用 · 安装目录只读' : '不可用 · 1.4.0 检查缺陷'}</dd></div>
+        </dl>
+        ${urlFail ? `<div class="uec-url">
+            <input readonly value="https://github.com/dqget/DashVector-Manager/releases/tag/v1.4.1" onclick="this.select()">
+            <button class="dvm-btn dvm-btn-secondary dvm-btn-sm">复制链接</button>
+        </div>
+        <div class="form-hint" style="color:var(--warning)">无法自动打开系统浏览器，请手动复制上方地址访问。</div>` : ''}
+        <div class="uec-actions">
+            ${retryable ? '<button class="dvm-btn dvm-btn-secondary">↻ 重试</button>' : ''}
+            <button class="dvm-btn dvm-btn-primary">↓ 手动下载${readonly ? '覆盖安装' : ' v1.4.1'}</button>
+            <button class="dvm-btn dvm-btn-secondary">⧉ 复制诊断信息</button>
+        </div>
+    </div>`;
+}
+
+function settingsModal(inner) {
+    return `<div class="screen-overlay">
+        <div class="dvm-settings-modal">
+            <div class="dvm-settings-header">
+                <span class="dvm-settings-title">设置</span>
+                <button class="dvm-settings-close" title="关闭">×</button>
+            </div>
+            <div class="dvm-settings-body">
+                <div class="dvm-settings-nav">
+                    <button class="dvm-settings-nav-item">◑ 外观</button>
+                    <button class="dvm-settings-nav-item">🗂 数据与配置</button>
+                    <button class="dvm-settings-nav-item active">ⓘ 关于</button>
+                </div>
+                <div class="dvm-settings-content">${inner}</div>
+            </div>
+        </div>
+    </div>`;
+}
+
+function themeTagHtml() {
+    return `<span class="theme-tag"><i></i><span data-theme-label>亮色</span></span>`;
+}
+
+function artboardHtml(content, { url = '127.0.0.1:8899 — DashVector-Manager', sheet = false } = {}) {
+    return `<div class="artboard-group">
+        ${themeTagHtml()}
+        <div class="artboard ${sheet ? 'is-sheet-board' : ''}">
+            <div class="win-bar">
+                <span class="win-dots"><i></i><i></i><i></i></span>
+                <span class="win-url">${url}</span>
+                <span class="win-dim" data-dim>1280</span>
+            </div>
+            ${content}
+        </div>
+    </div>`;
+}
+
+const BOARDS = [];
+
+/* ============================================================
+ * 01 设置 · 更新失败（1.4.0 手动升级门）
+ * ============================================================ */
+BOARDS.push({
+    id: 'b01',
+    no: '01',
+    title: '设置 · 更新失败与 1.4.0 手动升级',
+    req: ['R-A3', 'R-A5'],
+    desc: '1.4.0 的检查更新因超时元组缺陷失败。失败区保留原因、当前版本、更新源、上次检查时间，并提供重试、手动下载、复制诊断信息三个出口；顶部黄色提示条明确“必须手动升级、数据不丢”。',
+    states: ['状态：network_error', '1.4.0 升级门', '可重试', '内容区可滚动'],
+    side: '<b>设置弹窗 600×640</b><br>原 580×480 → 加高<br>内容区滚动',
+    screens: [
+        appShell({
+            tab: 'overview', version: '1.4.0', dot: 'error', height: 820,
+            content: overviewContent(),
+            overlay: settingsModal(`
+                <div class="dvm-group-title">版本信息</div>
+                <div class="gate-banner">
+                    <span class="gb-ic">⚠</span>
+                    <span><b>v1.4.0 的检查更新可能失败，请手动下载 v1.4.1。</b>
+                    升级不会删除已保存的连接、配置与本地数据。<button class="btn-link">查看升级指引</button></span>
+                </div>
+                <div class="dvm-about-row">
+                    <div>
+                        <div class="dvm-about-version">DashVector-Manager <span class="dvm-version-tag">v1.4.0</span></div>
+                        <div class="dvm-update-status err">检查失败 · 网络连接异常或超时</div>
+                    </div>
+                    <button class="dvm-btn dvm-btn-secondary">重试</button>
+                </div>
+                ${updateErrorCard({
+                    code: 'network_error',
+                    msg: '检查更新失败：网络连接异常或超时。请检查网络或代理后重试，也可手动下载。'
+                })}
+                <div class="dvm-group-title">链接</div>
+                <div class="dvm-link-list">
+                    <button class="dvm-link-item"><span>项目主页</span><span class="dvm-link-arrow">↗</span></button>
+                    <button class="dvm-link-item"><span>Releases / 手动下载</span><span class="dvm-link-arrow">↗</span></button>
+                </div>
+            `)
+        })
+    ]
+});
+
+/* ============================================================
+ * 02 更新失败 · 错误分类与 URL 兜底
+ * ============================================================ */
+BOARDS.push({
+    id: 'b02',
+    no: '02',
+    title: '更新失败 · 错误分类与手动下载兜底',
+    req: ['R-A3'],
+    desc: '不同 error_code 给出不同文案与主操作：403 限流可稍后重试、404 只保留手动下载、只读目录引导移动应用或覆盖安装；系统浏览器打开失败时，把 Release 地址降级为可复制文本，不再只依赖 toast。',
+    states: ['rate_limited', 'not_found', 'readonly_dir', 'open_url 失败'],
+    side: '<b>组件状态板</b><br>同一错误卡的 4 种形态',
+    sheet: true,
+    screens: [
+        `<div class="sheet-grid">
+            <div class="sheet-card">
+                <div class="sheet-label"><b>A · 403 限流</b> rate_limited · retryable = true</div>
+                <div class="sheet-canvas">
+                    ${updateErrorCard({
+                        code: 'rate_limited',
+                        msg: '检查更新失败：GitHub 请求过于频繁（403 限流）。请稍后重试，也可手动下载。'
+                    })}
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>B · Release 404</b> not_found · retryable = false</div>
+                <div class="sheet-canvas">
+                    ${updateErrorCard({
+                        code: 'not_found',
+                        msg: '检查更新失败：更新地址不存在（HTTP 404）。请手动下载最新版。',
+                        retryable: false
+                    })}
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>C · 安装目录只读</b> readonly_dir · 不提供重试</div>
+                <div class="sheet-canvas">
+                    ${updateErrorCard({
+                        code: 'readonly_dir',
+                        msg: '安装目录不可写，无法自动替换安装包。请手动下载覆盖安装，或把应用移动到有写入权限的目录。',
+                        retryable: false,
+                        readonly: true
+                    })}
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>D · 手动下载打开失败</b> /api/open_url 失败时 URL 可复制</div>
+                <div class="sheet-canvas">
+                    ${updateErrorCard({
+                        code: 'network_error',
+                        msg: '检查更新失败：网络连接异常或超时。请检查网络或代理后重试，也可手动下载。',
+                        urlFail: true
+                    })}
+                </div>
+            </div>
+        </div>`
+    ]
+});
+
+/* ============================================================
+ * 03 诊断信息
+ * ============================================================ */
+BOARDS.push({
+    id: 'b03',
+    no: '03',
+    title: '诊断信息 · 复制与保存（脱敏）',
+    req: ['R-A4', 'R-A3'],
+    desc: '“复制诊断信息”优先读取 /api/diagnostics，展示只读 JSON 预览；白名单只含版本、平台、更新状态、配置来源与端口。接口不可用时降级为最小信息并提示；剪贴板失败时提供可全选的文本框。',
+    states: ['复制成功', '接口不可用', '剪贴板拒绝', '只读 / 不上传'],
+    side: '<b>诊断弹窗 720×600</b><br>回退卡 460 宽',
+    sheet: true,
+    screens: [
+        `<div class="sheet-grid" style="grid-template-columns:minmax(0,1fr)">
+            <div class="sheet-card">
+                <div class="sheet-label"><b>主态 · 诊断信息预览</b> 打开即展示脱敏 JSON，复制 / 保存为文件</div>
+                <div class="sheet-canvas" style="display:flex;align-items:center;justify-content:center;padding:26px;position:relative">
+                    <div class="toast toast-success toast-demo" style="position:absolute;top:22px;right:34px;z-index:3">诊断信息已复制</div>
+                    <div class="diag-modal">
+                        <div class="diag-head">
+                            <span class="diag-title">诊断信息</span>
+                            <span class="dvm-badge ok">已脱敏</span>
+                            <button class="dvm-settings-close">×</button>
+                        </div>
+                        <div class="diag-body">
+                            <div class="diag-note"><span>ℹ</span><span>只读信息，用于反馈更新问题。内容仅复制到剪贴板 / 本地文件，不会上传。</span></div>
+                            <pre class="json-view diag-json">{
+  <span class="j-key">"app_version"</span><span class="j-punct">:</span> <span class="j-str">"1.4.1"</span><span class="j-punct">,</span>
+  <span class="j-key">"platform"</span><span class="j-punct">:</span> <span class="j-punct">{</span>
+    <span class="j-key">"system"</span><span class="j-punct">:</span> <span class="j-str">"Windows"</span><span class="j-punct">,</span>
+    <span class="j-key">"release"</span><span class="j-punct">:</span> <span class="j-str">"11"</span><span class="j-punct">,</span>
+    <span class="j-key">"machine"</span><span class="j-punct">:</span> <span class="j-str">"AMD64"</span>
+  <span class="j-punct">},</span>
+  <span class="j-key">"frozen"</span><span class="j-punct">:</span> <span class="j-bool">true</span><span class="j-punct">,</span>
+  <span class="j-key">"update"</span><span class="j-punct">:</span> <span class="j-punct">{</span>
+    <span class="j-key">"source"</span><span class="j-punct">:</span> <span class="j-str">"github.com/dqget/DashVector-Manager"</span><span class="j-punct">,</span>
+    <span class="j-key">"can_auto_update"</span><span class="j-punct">:</span> <span class="j-bool">true</span><span class="j-punct">,</span>
+    <span class="j-key">"auto_update_reason"</span><span class="j-punct">:</span> <span class="j-null">null</span><span class="j-punct">,</span>
+    <span class="j-key">"last_check"</span><span class="j-punct">:</span> <span class="j-punct">{</span>
+      <span class="j-key">"at"</span><span class="j-punct">:</span> <span class="j-str">"2026-12-17T16:30:00+08:00"</span><span class="j-punct">,</span>
+      <span class="j-key">"ok"</span><span class="j-punct">:</span> <span class="j-bool">false</span><span class="j-punct">,</span>
+      <span class="j-key">"error_code"</span><span class="j-punct">:</span> <span class="j-str">"rate_limited"</span><span class="j-punct">,</span>
+      <span class="j-key">"message"</span><span class="j-punct">:</span> <span class="j-str">"GitHub 返回 403（请求过于频繁）"</span><span class="j-punct">,</span>
+      <span class="j-key">"http_status"</span><span class="j-punct">:</span> <span class="j-num">403</span>
+    <span class="j-punct">}</span>
+  <span class="j-punct">},</span>
+  <span class="j-key">"config"</span><span class="j-punct">:</span> <span class="j-punct">{</span> <span class="j-key">"source"</span><span class="j-punct">:</span> <span class="j-str">"platform"</span> <span class="j-punct">},</span>
+  <span class="j-key">"server"</span><span class="j-punct">:</span> <span class="j-punct">{</span> <span class="j-key">"port"</span><span class="j-punct">:</span> <span class="j-num">8899</span> <span class="j-punct">}</span>
+<span class="j-punct">}</span></pre>
+                            <div class="muted" style="font-size:10.5px;line-height:1.7">不包含：API Key、Endpoint、连接名、集合名、配置目录绝对路径、文档内容、请求头、Cookie。</div>
+                        </div>
+                        <div class="diag-foot">
+                            <span class="dvm-badge info">只读</span>
+                            <span class="spacer"></span>
+                            <button class="dvm-btn dvm-btn-secondary">保存为 .json</button>
+                            <button class="dvm-btn dvm-btn-primary">⧉ 复制诊断信息</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="sheet-grid" style="padding:0;grid-template-columns:1fr 1fr">
+                <div class="sheet-card">
+                    <div class="sheet-label"><b>回退 A · /api/diagnostics 不可用</b> 复制最小信息</div>
+                    <div class="sheet-canvas is-plain">
+                        <div class="diag-fallback" style="background:var(--card-bg)">
+                            <div class="dvm-note warn"><span class="ic">⚠</span><span>诊断接口不可用，已复制基础信息</span></div>
+                            <textarea readonly>DashVector-Manager v1.4.1
+Windows 11 (AMD64) · frozen
+更新源 github.com/dqget/DashVector-Manager
+上次检查 2026-12-17 16:30 · rate_limited · HTTP 403</textarea>
+                            <div class="form-hint">内容已选中，可手动复制或保存到工单。</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="sheet-card">
+                    <div class="sheet-label"><b>回退 B · 剪贴板权限被拒绝</b> 展示可手动选择文本</div>
+                    <div class="sheet-canvas is-plain">
+                        <div class="diag-fallback" style="background:var(--card-bg)">
+                            <div class="dvm-note err"><span class="ic">⚠</span><span>复制失败：剪贴板不可用，请手动选择文本</span></div>
+                            <textarea readonly>{
+  "app_version": "1.4.1",
+  "platform": { "system": "Windows", "release": "11", "machine": "AMD64" },
+  "update": { "last_check": { "error_code": "rate_limited", "http_status": 403 } }
+}</textarea>
+                            <div class="form-hint">输入框只读，点击即可全选；不提供“重试复制”以外的额外弹窗。</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>`
+    ]
+});
+
+/* ============================================================
+ * 04 更新浮窗
+ * ============================================================ */
+BOARDS.push({
+    id: 'b04',
+    no: '04',
+    title: '右下角更新浮窗 · 错误态与收纳',
+    req: ['R-A3'],
+    desc: '浮窗错误态保留重试 / 手动下载 / 关闭，新增“复制诊断信息”；错误类型优先读取 error_code，不再依赖正则。收起后胶囊与浮球继续用红点提示失败，点击可恢复。',
+    states: ['panel 错误态', '40px 胶囊', '40px 浮球', '版本徽标红点'],
+    side: '<b>浮窗 320 宽</b><br>胶囊 / 浮球 40 高',
+    sheet: true,
+    screens: [
+        `<div class="sheet-grid" style="grid-template-columns:repeat(auto-fit,minmax(360px,1fr))">
+            <div class="sheet-card">
+                <div class="sheet-label"><b>A · 完整浮窗（错误态）</b> 新增“复制诊断信息”</div>
+                <div class="sheet-canvas" style="padding:26px">
+                    <div class="update-widget in-sheet is-error">
+                        <div class="update-full">
+                            <div class="update-head">
+                                <span class="update-dot"></span>
+                                <span class="update-title">更新失败</span>
+                                <button class="update-icon-btn" title="收起">—</button>
+                                <button class="update-icon-btn" title="关闭">×</button>
+                            </div>
+                            <div class="update-body">
+                                <div class="update-error-text">检查更新失败：GitHub 请求过于频繁（403 限流）。请稍后重试，也可手动下载。</div>
+                                <button class="update-expand">展开</button>
+                                <div class="update-hint">错误码 rate_limited · 可重试</div>
+                            </div>
+                            <div class="update-actions">
+                                <button class="btn btn-secondary">重试</button>
+                                <button class="btn btn-primary">手动下载</button>
+                                <button class="btn btn-secondary">复制诊断信息</button>
+                                <button class="btn btn-ghost">关闭</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>B · 40px 胶囊</b> 失败状态保持红点</div>
+                <div class="sheet-canvas" style="padding:26px;display:flex;flex-direction:column;gap:14px">
+                    <div class="update-widget in-sheet is-error" style="width:auto;margin:0 0 0 auto">
+                        <div class="update-capsule" style="display:flex">
+                            <span class="update-dot" style="background:var(--error)"></span>
+                            <span class="update-capsule-label">更新失败</span>
+                            <span class="update-capsule-shrink">▾</span>
+                        </div>
+                    </div>
+                    <div class="update-widget in-sheet is-error" style="width:auto;margin:0 0 0 auto">
+                        <div class="update-ball" style="display:flex">
+                            <span class="update-dot" style="background:var(--error)"></span>
+                        </div>
+                    </div>
+                    <div class="muted" style="font-size:11px;text-align:right">点击胶囊 / 浮球恢复完整浮窗</div>
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>C · 版本徽标第二入口</b> header 红点提示失败</div>
+                <div class="sheet-canvas is-plain" style="display:flex;align-items:center;justify-content:center;min-height:150px">
+                    <div class="version-badge" style="font-size:13px;padding:6px 14px">v1.4.0<span class="version-status-dot" data-tone="error"></span></div>
+                </div>
+                <div class="form-hint" style="margin-top:8px">红点仅提示状态，不自动弹出浮窗；点击徽标打开设置 → 关于。</div>
+            </div>
+        </div>`
+    ]
+});
+
+/* ============================================================
+ * 05 搜索页 · 结果 / 片段入口 / 预设
+ * ============================================================ */
+const SEARCH_ROWS = [
+    { id: 'doc-014', score: 0.93, category: 'shoes', price: '299', title: '轻量缓震跑步鞋 男款' },
+    { id: 'doc-007', score: 0.91, category: 'shoes', price: '359', title: '透气网面跑鞋 女款' },
+    { id: 'doc-042', score: 0.88, category: 'shoes', price: '429', title: '竞速碳板跑鞋' },
+    { id: 'doc-101', score: 0.84, category: 'shoes', price: '269', title: '日常训练跑鞋' },
+    { id: 'doc-088', score: 0.81, category: 'shoes', price: '499', title: '越野缓震跑鞋' }
+];
+
+function scoreCell(score) {
+    const pct = (score * 100).toFixed(1);
+    const color = score >= 0.8 ? 'var(--success)' : score >= 0.5 ? 'var(--warning)' : 'var(--error)';
+    return `<div class="score-bar"><div class="score-bar-track"><div class="score-bar-fill" style="width:${pct}%;background:${color}"></div></div><span style="font-size:11.5px;min-width:42px">${pct}%</span></div>`;
+}
+
+function searchParamsCard() {
+    return `<div class="card">
+        <div class="card-header"><span class="card-title">搜索参数</span><span class="tag tag-blue">精确 TopK 检索</span></div>
+        <div class="card-body">
+            <div class="form-group">
+                <label class="form-label">搜索方式</label>
+                <select class="form-select"><option>按文本搜索（需 Embedding 模型）</option><option>按向量搜索</option><option>按 ID 找相似（近邻）</option></select>
+            </div>
+            <div class="form-group">
+                <label class="form-label">搜索文本</label>
+                <input class="form-input" value="红色跑步鞋 轻量">
+            </div>
+            <div class="form-group">
+                <label class="form-label">Embedding 模型</label>
+                <select class="form-select"><option>qwen-embed (text-embedding-v3)</option><option>bge-m3 (bge-m3)</option></select>
+                <div class="form-hint">向量维度将自动匹配当前集合的预设维度（1024）</div>
+            </div>
+            <div class="form-group">
+                <label class="form-label">返回数量 (Top K)</label>
+                <input type="number" class="form-input" value="10">
+            </div>
+            <div class="form-group">
+                <label class="form-label">过滤条件 (可选)</label>
+                <input class="form-input mono" style="font-size:11.5px" value="category = 'shoes' AND price &gt; 100">
+                <div class="form-hint">可直接手写 DashVector 过滤表达式，也可用下方构造器生成</div>
+                <details class="filter-builder-details" style="margin-top:6px">
+                    <summary style="font-size:11.5px;color:var(--secondary);cursor:pointer">可视化构造器</summary>
+                </details>
+            </div>
+            <div class="form-group">
+                <label class="check-row"><input type="checkbox" checked> 返回向量数据</label>
+            </div>
+            <button class="btn btn-primary btn-block">搜索</button>
+            <div style="border-top:1px solid var(--border-light);margin:14px 0 10px"></div>
+            <button class="btn btn-secondary btn-block">＋ 另存为预设</button>
+        </div>
+    </div>`;
+}
+
+function searchResultsCard() {
+    return `<div class="card">
+        <div class="card-header">
+            <span class="card-title">搜索结果</span>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span style="font-size:11.5px;color:var(--text-muted)">共 10 条结果</span>
+                <label class="check-row"><input type="checkbox"> 含向量</label>
+                <button class="btn btn-secondary btn-sm" data-copy>〈/〉 在代码中复现</button>
+                <div class="btn-split">
+                    <button class="btn btn-primary btn-sm">导出结果</button>
+                    <button class="btn btn-primary btn-sm btn-caret" title="导出选项">▾</button>
+                </div>
+            </div>
+        </div>
+        <div class="card-body">
+            <div class="sample-notice info">
+                <span style="flex:none">ℹ</span>
+                <div>
+                    <strong>精确检索结果（非随机采样）。</strong>
+                    <div style="margin-top:3px">TopK 10 · 方式：精确 TopK 检索 · 过滤：category = 'shoes' AND price &gt; 100 · context qk_7f3a91</div>
+                    <div style="margin-top:3px">结果来自指定文本向量化的精确 TopK 查询；可导出查询报告在本地复现。</div>
+                </div>
+            </div>
+            <div class="table-wrap" style="margin-bottom:14px">
+                <table class="data-table results-table">
+                    <thead><tr><th>#</th><th>ID</th><th>相似度</th><th>price</th><th>title</th><th>操作</th></tr></thead>
+                    <tbody>
+                        ${SEARCH_ROWS.map((r, i) => `<tr>
+                            <td>${i + 1}</td>
+                            <td><strong>${r.id}</strong></td>
+                            <td>${scoreCell(r.score)}</td>
+                            <td>¥${r.price}</td>
+                            <td class="cell-title">${r.title}</td>
+                            <td><div class="row-actions"><button class="btn btn-secondary btn-sm">详情</button><button class="btn btn-secondary btn-sm">相似</button></div></td>
+                        </tr>`).join('')}
+                    </tbody>
+                </table>
+            </div>
+            <div class="card" style="margin:0">
+                <div class="card-header"><span class="card-title">相似度分布</span><span class="tag tag-green">cosine · 越高越相似</span></div>
+                <div class="card-body" style="padding:14px 18px">${barChart()}</div>
+            </div>
+        </div>
+    </div>`;
+}
+
+function presetCard() {
+    return `<div class="card">
+        <div class="card-header">
+            <span class="card-title">查询预设</span>
+            <span style="font-size:11.5px;color:var(--text-muted)">当前集合 products · 3 / 20 · 仅保存在本机</span>
+        </div>
+        <div class="card-body">
+            <div class="preset-list">
+                <div class="preset-item">
+                    <div class="preset-main">
+                        <div class="preset-name">跑鞋 · 价格&gt;100 <span class="tag tag-blue">文本</span></div>
+                        <div class="preset-meta">TopK 10 · filter <code>category = 'shoes' AND price &gt; 100</code> · 模型 qwen-embed</div>
+                    </div>
+                    <div class="preset-actions">
+                        <button class="btn btn-primary btn-sm">应用</button>
+                        <button class="btn btn-ghost btn-sm">重命名</button>
+                        <button class="btn btn-ghost btn-sm" style="color:var(--error)">删除</button>
+                    </div>
+                </div>
+                <div class="preset-item">
+                    <div class="preset-main">
+                        <div class="preset-name">相似 doc-001 <span class="tag tag-gray">ID</span></div>
+                        <div class="preset-meta">TopK 20 · filter <span class="muted">无</span> · 输入 doc-001</div>
+                    </div>
+                    <div class="preset-actions">
+                        <button class="btn btn-primary btn-sm">应用</button>
+                        <button class="btn btn-ghost btn-sm">重命名</button>
+                        <button class="btn btn-ghost btn-sm" style="color:var(--error)">删除</button>
+                    </div>
+                </div>
+                <div class="preset-item">
+                    <div class="preset-main">
+                        <div class="preset-name">推荐位向量 <span class="tag tag-orange">向量</span></div>
+                        <div class="preset-meta">TopK 50 · filter <code>status = 'online'</code> · 向量已保存 · 1024 维</div>
+                    </div>
+                    <div class="preset-actions">
+                        <button class="btn btn-primary btn-sm">应用</button>
+                        <button class="btn btn-ghost btn-sm">重命名</button>
+                        <button class="btn btn-ghost btn-sm" style="color:var(--error)">删除</button>
+                    </div>
+                </div>
+            </div>
+            <div class="form-hint" style="margin-top:8px">应用预设会恢复参数并自动搜索；缺必填项时只填充并提示。预设不含结果与凭据。</div>
+        </div>
+    </div>`;
+}
+
+function historyCard() {
+    return `<div class="card">
+        <div class="card-header"><span class="card-title">最近查询（最多 20 条）</span><button class="btn btn-ghost btn-sm">清空历史</button></div>
+        <div class="card-body">
+            <div class="history-list">
+                <div class="history-item">
+                    <div class="history-main">
+                        <div><span class="tag tag-blue">文本</span> <b>红色跑步鞋 轻量</b> · TopK 10 · <code>category = 'shoes' AND price &gt; 100</code></div>
+                        <div class="history-sub">qwen-embed · text-embedding-v3 · 1024 维</div>
+                    </div>
+                    <div class="history-actions"><span class="history-time">16:28</span><button class="btn btn-secondary btn-sm">复现</button></div>
+                </div>
+                <div class="history-item">
+                    <div class="history-main">
+                        <div><span class="tag tag-gray">ID</span> <b>doc-042</b> · TopK 20 · filter 无</div>
+                        <div class="history-sub">按 ID 找相似 · 精确查询</div>
+                    </div>
+                    <div class="history-actions"><span class="history-time">15:56</span><button class="btn btn-secondary btn-sm">复现</button></div>
+                </div>
+            </div>
+        </div>
+    </div>`;
+}
+
+function searchPage() {
+    return `<div class="search-grid">${searchParamsCard()}${searchResultsCard()}</div>${presetCard()}${historyCard()}`;
+}
+
+BOARDS.push({
+    id: 'b05',
+    no: '05',
+    title: '搜索页 · 结果、片段入口与查询预设',
+    req: ['R-B1', 'R-B2', 'R-B3'],
+    desc: '结果卡头部新增“在代码中复现”，导出结果自动附带查询报告；参数卡底部新增“另存为预设”，其下为按集合隔离的预设卡。960 档下双栏自动变单栏，操作按钮换行不挤压表格。',
+    states: ['搜索成功', '在代码中复现入口', '预设列表', '导出入口', '含向量开关'],
+    side: '<b>页面画板</b><br>双栏 → 单栏<br>1280 / 960',
+    screens: [appShell({ tab: 'search', content: searchPage() })]
+});
+
+/* ============================================================
+ * 06 代码片段抽屉（Python）
+ * ============================================================ */
+function snippetDrawer({ lang = 'python', body = '', footerNote = '', notice = '' }) {
+    return `<div class="drawer-overlay"></div>
+    <aside class="query-drawer">
+        <div class="qd-head">
+            <div>
+                <div class="qd-title">在代码中复现</div>
+                <div class="qd-sub">products · 文本模式 · TopK 10</div>
+            </div>
+            <button class="qd-close">×</button>
+        </div>
+        <div class="qd-meta">
+            <span class="chip">qwen-embed</span>
+            <span class="chip">text-embedding-v3</span>
+            <span class="chip">1024 维</span>
+            <span class="chip">filter 1 组</span>
+            <span class="chip">include_vector = true</span>
+        </div>
+        <div class="qd-tabs">
+            <button class="qd-tab ${lang === 'python' ? 'is-on' : ''}" data-lang="python">Python</button>
+            <button class="qd-tab ${lang === 'curl' ? 'is-on' : ''}" data-lang="curl">cURL</button>
+        </div>
+        <div class="qd-body">
+            ${notice}
+            ${body}
+        </div>
+        <div class="qd-foot">
+            <div class="qd-hint">${footerNote || '片段基于 <code>DashVector SDK 1.0.23</code>；占位符不含真实 API Key / Endpoint。'}</div>
+            <button class="btn btn-secondary btn-sm">关闭</button>
+            <button class="btn btn-primary btn-sm" data-copy>⧉ 复制片段</button>
+        </div>
+    </aside>`;
+}
+
+function pythonSnippet() {
+    return `<pre class="code-block"><span class="c"># DashVector SDK 1.0.23</span>
+<span class="k">from</span> dashvector <span class="k">import</span> Client
+<span class="k">from</span> openai <span class="k">import</span> OpenAI
+
+embedding_client = OpenAI(
+    api_key=<span class="s">"&lt;EMBEDDING_API_KEY&gt;"</span>,
+    base_url=<span class="s">"&lt;EMBEDDING_BASE_URL&gt;"</span>,  <span class="c"># DashScope 兼容模式</span>
+)
+query_vector = embedding_client.embeddings.create(
+    model=<span class="s">"text-embedding-v3"</span>,
+    input=<span class="s">"红色跑步鞋 轻量"</span>,
+    dimensions=<span class="n">1024</span>,
+).data[<span class="n">0</span>].embedding
+
+client = Client(
+    api_key=<span class="s">"&lt;DASHVECTOR_API_KEY&gt;"</span>,
+    endpoint=<span class="s">"&lt;DASHVECTOR_ENDPOINT&gt;"</span>,
+)
+collection = client.get(<span class="s">"products"</span>)
+
+res = collection.query(
+    vector=query_vector,
+    topk=<span class="n">10</span>,
+    filter=<span class="s">"category = 'shoes' AND price &gt; 100"</span>,
+    include_vector=<span class="b">True</span>,
+)
+
+<span class="k">for</span> doc <span class="k">in</span> res:
+    print(doc.id, doc.score, doc.fields)</pre>
+    <div class="qd-notice"><span>ℹ</span><span>文本模式先调用 embedding，再用得到的向量查询；返回的 ID 与分数与当前界面一致。</span></div>`;
+}
+
+BOARDS.push({
+    id: 'b06',
+    no: '06',
+    title: '在代码中复现 · 片段抽屉',
+    req: ['R-B1'],
+    desc: '搜索成功后从结果卡头部打开右侧抽屉，默认 Python。抽屉保留当前搜索上下文与滚动位置，提供语言切换、复制、SDK 版本提示；不写入真实凭据，filter 与文本均做转义。',
+    states: ['Python 文本模式', 'cURL 切换', '复制片段', 'SDK 版本提示'],
+    side: '<b>抽屉 600 宽</b><br>右侧覆盖，不改变结果',
+    screens: [
+        appShell({
+            tab: 'search', height: 900, content: searchPage(),
+            overlay: snippetDrawer({
+                lang: 'python',
+                body: pythonSnippet()
+            })
+        })
+    ]
+});
+
+/* ============================================================
+ * 07 片段状态 · cURL / 生成失败 / 复制失败
+ * ============================================================ */
+function curlSnippet() {
+    return `<pre class="code-block"><span class="c"># ① 先获取查询向量</span>
+curl -X POST <span class="s">"&lt;EMBEDDING_BASE_URL&gt;/embeddings"</span> \\
+  -H <span class="s">"Content-Type: application/json"</span> \\
+  -H <span class="s">"Authorization: Bearer &lt;EMBEDDING_API_KEY&gt;"</span> \\
+  -d <span class="s">'{
+    "model": "text-embedding-v3",
+    "input": "红色跑步鞋 轻量",
+    "dimensions": 1024
+  }'</span>
+
+<span class="c"># ② 把 data[0].embedding 填入 &lt;QUERY_VECTOR&gt;</span>
+curl -X POST \\
+  <span class="s">"https://&lt;DASHVECTOR_ENDPOINT&gt;/v1/collections/products/query"</span> \\
+  -H <span class="s">"Content-Type: application/json"</span> \\
+  -H <span class="s">"dashvector-auth-token: &lt;DASHVECTOR_API_KEY&gt;"</span> \\
+  --data @- &lt;&lt;'JSON'
+{
+  <span class="s">"vector"</span>: [<span class="v">0.0123, 0.0456, ...</span>],
+  <span class="s">"topk"</span>: <span class="n">10</span>,
+  <span class="s">"filter"</span>: <span class="s">"category = 'shoes' AND price &gt; 100"</span>,
+  <span class="s">"include_vector"</span>: <span class="b">true</span>
+}
+JSON</pre>
+    <div class="qd-notice warn"><span>⚠</span><span>文本模式是两步请求：必须先执行 ①，把 <code>data[0].embedding</code> 粘贴到 <code>&lt;QUERY_VECTOR&gt;</code>，再执行 ②。</span></div>`;
+}
+
+BOARDS.push({
+    id: 'b07',
+    no: '07',
+    title: '片段状态 · cURL、生成失败与复制失败',
+    req: ['R-B1'],
+    desc: 'cURL 文本模式显式标注两步请求；向量维度超出 4096 或向量为空 / 维度不符时不生成片段，直接给出原因与替代路径；复制失败时展示可手动全选的代码块，不静默失败。',
+    states: ['cURL 两步', '维度超限', '复制失败兜底'],
+    side: '<b>状态板</b><br>3 种边界 + 自检',
+    sheet: true,
+    screens: [
+        `<div class="sheet-grid" style="grid-template-columns:repeat(auto-fit,minmax(500px,1fr))">
+            <div class="sheet-card">
+                <div class="sheet-label"><b>A · cURL · 文本模式</b> 两步请求与认证头</div>
+                <div class="query-drawer in-sheet">
+                    <div class="qd-head">
+                        <div><div class="qd-title">在代码中复现</div><div class="qd-sub">products · 文本模式 · TopK 10</div></div>
+                        <button class="qd-close">×</button>
+                    </div>
+                    <div class="qd-tabs"><button class="qd-tab">Python</button><button class="qd-tab is-on">cURL</button></div>
+                    <div class="qd-body" style="padding-top:12px">${curlSnippet()}</div>
+                    <div class="qd-foot">
+                        <div class="qd-hint">认证头与 SDK 一致：<code>dashvector-auth-token</code>；无真实凭据。</div>
+                        <button class="btn btn-primary btn-sm" data-copy>⧉ 复制片段</button>
+                    </div>
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>B · 不生成片段</b> 向量维度 &gt; 4096</div>
+                <div class="query-drawer in-sheet">
+                    <div class="qd-head">
+                        <div><div class="qd-title">在代码中复现</div><div class="qd-sub">products · 向量模式</div></div>
+                        <button class="qd-close">×</button>
+                    </div>
+                    <div class="qd-tabs"><button class="qd-tab is-on">Python</button><button class="qd-tab">cURL</button></div>
+                    <div class="qd-body">
+                        <div class="qd-notice err"><span>⚠</span><span>当前查询向量维度超出片段支持范围（4096），无法生成代码片段。</span></div>
+                        <div class="empty-state" style="padding:26px 16px;border:1px dashed var(--border);border-radius:8px">
+                            <div class="empty-state-icon">▦</div>
+                            <div class="empty-state-title">改用查询报告导出</div>
+                            <div class="empty-state-desc">报告会保留完整 query.json 与原始参数，可在本地读取向量后复现。</div>
+                            <div class="empty-actions"><button class="btn btn-secondary btn-sm">导出查询报告</button></div>
+                        </div>
+                        <div class="form-hint">片段支持上限 4096 维；当前集合维度为 1024，向量长度需与集合维度一致。</div>
+                    </div>
+                    <div class="qd-foot">
+                        <div class="qd-hint">片段不生成时不会展示半截代码。</div>
+                        <button class="btn btn-primary btn-sm" disabled>复制片段</button>
+                    </div>
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>C · 复制失败</b> 剪贴板权限拒绝 / 非安全上下文</div>
+                <div class="query-drawer in-sheet">
+                    <div class="qd-head">
+                        <div><div class="qd-title">在代码中复现</div><div class="qd-sub">products · ID 模式 · doc-001</div></div>
+                        <button class="qd-close">×</button>
+                    </div>
+                    <div class="qd-tabs"><button class="qd-tab is-on">Python</button><button class="qd-tab">cURL</button></div>
+                    <div class="qd-body">
+                        <div class="qd-notice err"><span>⚠</span><span>复制失败，请手动选择下方代码。</span></div>
+                        <pre class="code-block" style="min-height:180px"><span class="c"># DashVector SDK 1.0.23</span>
+<span class="k">from</span> dashvector <span class="k">import</span> Client
+
+client = Client(
+    api_key=<span class="s">"&lt;DASHVECTOR_API_KEY&gt;"</span>,
+    endpoint=<span class="s">"&lt;DASHVECTOR_ENDPOINT&gt;"</span>,
+)
+res = client.get(<span class="s">"products"</span>).query(
+    id=<span class="s">"doc-001"</span>,
+    topk=<span class="n">20</span>,
+    include_vector=<span class="b">True</span>,
+)</pre>
+                        <input class="form-input mono" readonly value="已全选：点击代码块后按 Ctrl/Cmd + C 复制" onclick="this.select()">
+                    </div>
+                    <div class="qd-foot">
+                        <div class="qd-hint">失败提示不自动消失，避免用户误以为已复制。</div>
+                        <button class="btn btn-secondary btn-sm">重试复制</button>
+                    </div>
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>D · 转义与边界自检</b> 片段生成前的纯函数校验</div>
+                <div class="sheet-canvas is-plain" style="padding:18px 20px">
+                    <div class="dvm-note info" style="margin-bottom:10px"><span class="ic">ℹ</span><span>相同输入必须产生完全相同的片段；所有字符串先转义，再放入 Python 双引号 / JSON 字面量。</span></div>
+                    <table class="dvm-mini-table" style="width:100%;border-collapse:collapse;font-size:11.5px">
+                        <tbody>
+                            <tr><td style="padding:7px 0;border-top:1px solid var(--border-light)">filter 含单引号 / 反斜杠 / 换行</td><td style="padding:7px 0;border-top:1px solid var(--border-light);text-align:right"><span class="dvm-badge ok">转义后仍合法</span></td></tr>
+                            <tr><td style="padding:7px 0;border-top:1px solid var(--border-light)">文本含引号或 emoji</td><td style="padding:7px 0;border-top:1px solid var(--border-light);text-align:right"><span class="dvm-badge ok">JSON 转义</span></td></tr>
+                            <tr><td style="padding:7px 0;border-top:1px solid var(--border-light)">1024 维向量格式</td><td style="padding:7px 0;border-top:1px solid var(--border-light);text-align:right"><span class="dvm-badge ok">每行 8 个 · 8 空格</span></td></tr>
+                            <tr><td style="padding:7px 0;border-top:1px solid var(--border-light)">4096 维生成耗时</td><td style="padding:7px 0;border-top:1px solid var(--border-light);text-align:right"><span class="dvm-badge ok">&lt; 100ms</span></td></tr>
+                            <tr><td style="padding:7px 0;border-top:1px solid var(--border-light)">空向量 / 维度不符 / &gt; 4096</td><td style="padding:7px 0;border-top:1px solid var(--border-light);text-align:right"><span class="dvm-badge err">不生成并提示原因</span></td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>`
+    ]
+});
+
+/* ============================================================
+ * 08 查询预设 · 列表 / 空态 / 保存 / 重命名删除
+ * ============================================================ */
+BOARDS.push({
+    id: 'b08',
+    no: '08',
+    title: '查询预设 · 列表、空态与保存流程',
+    req: ['R-B2'],
+    desc: '预设按当前集合过滤，每条展示名称、模式、TopK 与 filter 摘要；应用 / 重命名 / 删除常驻可见。保存弹窗校验 1–40 字符、重名覆盖、容量上限；空态文案直接告诉用户下一步。',
+    states: ['预设列表', '空态', '另存为预设', '重命名 / 删除确认'],
+    side: '<b>状态板</b><br>2 列 → 1 列',
+    sheet: true,
+    screens: [
+        `<div class="sheet-grid" style="grid-template-columns:repeat(auto-fit,minmax(540px,1fr))">
+            <div class="sheet-card">
+                <div class="sheet-label"><b>A · 预设列表</b> 当前集合 products · 3 / 20</div>
+                <div class="sheet-canvas is-plain" style="padding:0;border:0;background:transparent;color:var(--text)">
+                    ${presetCard()}
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>B · 空态</b> 新集合或清空后</div>
+                <div class="sheet-canvas is-plain" style="padding:0;border:0;background:transparent;color:var(--text)">
+                    <div class="card" style="margin:0">
+                        <div class="card-header"><span class="card-title">查询预设</span><span style="font-size:11.5px;color:var(--text-muted)">当前集合 orders · 0 / 20</span></div>
+                        <div class="card-body">
+                            <div class="preset-empty">
+                                <div class="empty-state-icon" style="font-size:28px">☆</div>
+                                <div class="preset-empty-title">暂无查询预设</div>
+                                <div class="preset-empty-desc">配置好一次搜索后点击『另存为预设』。</div>
+                                <div class="empty-actions"><button class="btn btn-secondary btn-sm">去配置搜索参数</button></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>C · 另存为预设</b> 名称校验与参数摘要</div>
+                <div class="sheet-canvas" style="display:flex;align-items:center;justify-content:center;min-height:330px;padding:24px">
+                    <div class="preset-save-modal">
+                        <div class="psm-head"><span class="psm-title">另存为预设</span><button class="dvm-settings-close">×</button></div>
+                        <div class="psm-body">
+                            <div class="form-group" style="margin-bottom:10px">
+                                <label class="form-label">预设名称 <span class="psm-count">11 / 40</span></label>
+                                <input class="form-input" value="跑鞋 · 价格>100">
+                            </div>
+                            <div class="form-hint" style="margin-bottom:6px">将保存以下查询参数（不含结果与凭据）：</div>
+                            <div class="psm-summary">
+                                <span class="tag tag-blue">文本</span>
+                                <span class="chip">TopK 10</span>
+                                <span class="chip">include_vector</span>
+                                <span class="chip">qwen-embed</span>
+                            </div>
+                            <div class="psm-summary" style="margin-top:8px">
+                                <span class="mono" style="font-size:10.5px;color:var(--text-secondary);background:var(--border-light);padding:3px 7px;border-radius:4px">category = 'shoes' AND price > 100</span>
+                            </div>
+                            <div class="dvm-note" style="margin-top:12px"><span class="ic">ℹ</span><span>每集合最多 20 条；同名保存会提示覆盖。预设只保存在本机 localStorage。</span></div>
+                        </div>
+                        <div class="psm-foot">
+                            <button class="btn btn-secondary btn-sm">取消</button>
+                            <button class="btn btn-primary btn-sm">保存预设</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>D · 重命名 / 删除确认</b> 都需二次确认</div>
+                <div class="sheet-canvas" style="display:flex;flex-direction:column;gap:16px;align-items:center;padding:24px">
+                    <div class="preset-save-modal" style="width:380px">
+                        <div class="psm-head"><span class="psm-title">重命名预设</span><button class="dvm-settings-close">×</button></div>
+                        <div class="psm-body">
+                            <div class="form-group" style="margin:0">
+                                <label class="form-label">新名称</label>
+                                <input class="form-input" value="跑鞋 · 价格>100（生产）">
+                                <div class="form-hint">1–40 字符，首尾空格会被去掉。</div>
+                            </div>
+                        </div>
+                        <div class="psm-foot"><button class="btn btn-secondary btn-sm">取消</button><button class="btn btn-primary btn-sm">确认重命名</button></div>
+                    </div>
+                    <div class="confirm-modal">
+                        <div class="confirm-body">
+                            <div class="confirm-icon">🗑</div>
+                            <div class="confirm-title">删除预设</div>
+                            <div class="confirm-message">确定删除预设 <b>相似 doc-001</b>？删除立即生效，不做回收站。</div>
+                        </div>
+                        <div class="confirm-footer">
+                            <button class="btn btn-secondary">取消</button>
+                            <button class="btn btn-danger">删除</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>`
+    ]
+});
+
+/* ============================================================
+ * 09 查询报告
+ * ============================================================ */
+BOARDS.push({
+    id: 'b09',
+    no: '09',
+    title: '查询报告 · 导出入口、完成反馈与内容预览',
+    req: ['R-B3'],
+    desc: '“导出结果”主按钮保持一键导出并自动附带查询报告；▾ 仅提供“预览报告内容”的次要入口。导出完成 toast 明确条数与报告，预览弹窗展示 zip 文件清单、README 与 query.json。',
+    states: ['导出菜单', '导出完成 toast', 'README', 'query.json', '敏感提示'],
+    side: '<b>报告弹窗 760×640</b><br>文件清单 210 宽',
+    sheet: true,
+    screens: [
+        `<div class="sheet-grid" style="grid-template-columns:repeat(auto-fit,minmax(540px,1fr))">
+            <div class="sheet-card">
+                <div class="sheet-label"><b>A · 结果卡头部 · 导出入口</b> 主按钮直接导出，▾ 仅预览</div>
+                <div class="sheet-canvas" style="min-height:250px">
+                    <div class="card" style="margin:0">
+                        <div class="card-header" style="align-items:flex-start">
+                            <span class="card-title">搜索结果</span>
+                            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;position:relative">
+                                <span style="font-size:11.5px;color:var(--text-muted)">共 10 条结果</span>
+                                <label class="check-row"><input type="checkbox"> 含向量</label>
+                                <div class="btn-split">
+                                    <button class="btn btn-primary btn-sm">导出结果</button>
+                                    <button class="btn btn-primary btn-sm btn-caret">▾</button>
+                                </div>
+                                <div class="export-menu" style="position:absolute;right:0;top:36px;z-index:2">
+                                    <div class="em-head">本次导出将包含</div>
+                                    <button class="em-item"><span class="em-ic">⬇</span><span><b>导出结果（含查询报告）</b><small>docs.jsonl · meta.json · query.json · README.md · 片段</small></span></button>
+                                    <button class="em-item"><span class="em-ic">👁</span><span><b>预览报告内容</b><small>在导出前查看 README 与 query.json</small></span></button>
+                                    <div class="em-foot">报告包含查询文本与过滤条件，请勿公开分享。</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="card-body" style="color:var(--text-muted);font-size:11.5px">
+                            导出完成后 toast：已导出 10 条结果（含查询报告）。文档页导出仍为 docs + meta，不附报告。
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>B · 导出完成</b> 成功 toast + 安全提示</div>
+                <div class="sheet-canvas" style="min-height:250px;display:flex;flex-direction:column;justify-content:center;gap:10px;align-items:flex-end;padding:30px">
+                    <div class="toast toast-success toast-demo">已导出 10 条结果（含查询报告）</div>
+                    <div class="toast toast-info toast-demo" style="max-width:300px">报告不含 API Key / Endpoint / 路径；请勿公开分享查询文本与过滤条件。</div>
+                </div>
+            </div>
+            <div class="sheet-card" style="grid-column:1/-1">
+                <div class="sheet-label"><b>C · 报告预览</b> README.md / query.json · 文件清单与“如何复现”</div>
+                <div class="sheet-canvas" style="display:flex;justify-content:center;padding:20px">
+                    <div class="report-modal">
+                        <div class="rm-head">
+                            <span class="rm-title">查询报告 · products</span>
+                            <span class="dvm-badge info">10 条结果</span>
+                            <button class="dvm-settings-close">×</button>
+                        </div>
+                        <div class="rm-body">
+                            <div class="rm-files">
+                                <div class="rm-files-title">ZIP 内容</div>
+                                <div class="rm-file"><span class="fi">▤</span>docs.jsonl<small>182 KB</small></div>
+                                <div class="rm-file"><span class="fi">▤</span>meta.json<small>1.2 KB</small></div>
+                                <div class="rm-file"><span class="fi">▤</span>query.json<small>2.8 KB</small></div>
+                                <div class="rm-file is-on"><span class="fi">◧</span>README.md<small>3.1 KB</small></div>
+                                <div class="rm-file"><span class="fi">⌘</span>snippet.py<small>1.4 KB</small></div>
+                                <div class="rm-file"><span class="fi">⌘</span>snippet.sh<small>1.1 KB</small></div>
+                                <div class="form-hint" style="margin-top:10px">片段超过 32KB 会被丢弃并在 warnings 中标注，报告仍生成。query.json 含完整查询上下文与结果 ID / 分数。</div>
+                            </div>
+                            <div class="rm-preview">
+                                <div class="rm-tabs"><button class="rm-tab is-on">README.md</button><button class="rm-tab">query.json</button><button class="rm-tab">snippet.py</button></div>
+                                <div class="rm-doc">
+                                    <h1>查询报告 · products</h1>
+                                    <p class="muted">生成时间 2026-12-17 16:30 · DashVector-Manager v1.4.1</p>
+                                    <h2>集合与查询</h2>
+                                    <p>集合 <code>products</code> · 文本模式 · 输入「红色跑步鞋 轻量」</p>
+                                    <p>Filter <code>category = 'shoes' AND price &gt; 100</code></p>
+                                    <p>TopK 10 · include_vector true</p>
+                                    <h2>分数语义</h2>
+                                    <p>metric <code>cosine</code> · 相似度 · 越高越好 · 0~1</p>
+                                    <h2>结果</h2>
+                                    <p>10 条结果；<code>docs.jsonl</code> 保存字段与可选向量，<code>query.json</code> 保存完整查询上下文与结果 ID / 分数。</p>
+                                    <h2>如何复现</h2>
+                                    <p>1. 安装 <code>dashvector==1.0.23</code> 与 <code>openai</code><br>2. 在本地填入 API Key / Endpoint<br>3. 运行 <code>snippet.py</code> 或 <code>snippet.sh</code></p>
+                                    <div class="rm-warn">⚠ 安全提示：报告包含查询文本与过滤条件，请勿公开分享。</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="rm-foot">
+                            <span class="muted" style="font-size:10.5px;flex:1">报告不包含 API Key、Endpoint、配置路径、连接名。</span>
+                            <button class="btn btn-secondary btn-sm">关闭</button>
+                            <button class="btn btn-primary btn-sm">下载 zip</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>`
+    ]
+});
+
+/* ============================================================
+ * 10 可视化点选联动
+ * ============================================================ */
+function vizPage() {
+    return `<div class="card">
+        <div class="card-header">
+            <span class="card-title">向量 2D 可视化 — products</span>
+            <div class="viz-toolbar">
+                <span style="font-size:11.5px;color:var(--text-secondary)">采样数量</span>
+                <select class="form-select" style="width:82px"><option>100</option><option selected>200</option><option>500</option></select>
+                <input class="form-input viz-filter" style="width:220px" placeholder="过滤条件（可选）" value="">
+                <button class="btn btn-primary btn-sm">生成可视化</button>
+            </div>
+        </div>
+        <div class="card-body">
+            <div class="sample-notice">
+                <span style="flex:none">⚠</span>
+                <div><strong>随机采样结果，非全量列表。</strong>
+                <div style="margin-top:3px">TopK 200 · 方式：随机向量 TopK 近邻 · seed 884213 · context viz_2c9f</div>
+                <div style="margin-top:3px">仅覆盖集合中的部分文档；固定当前 seed 可重放同一批数据。</div></div>
+            </div>
+            <div class="replay-bar">
+                <span>当前 seed：<code>884213</code></span>
+                <button class="btn btn-secondary btn-sm">重放本次采样</button>
+                <button class="btn btn-secondary btn-sm">复制复现参数</button>
+                <input class="form-input replay-params" readonly value="GET /api/collections/products/visualize?topk=200&seed=884213">
+            </div>
+            <div class="stat-grid">
+                <div class="stat-card"><div class="stat-label">原始维度</div><div class="stat-value">1024</div></div>
+                <div class="stat-card"><div class="stat-label">采样数量</div><div class="stat-value">200</div></div>
+                <div class="stat-card"><div class="stat-label">主成分 1 解释方差</div><div class="stat-value">41.2%</div></div>
+                <div class="stat-card"><div class="stat-label">主成分 2 解释方差</div><div class="stat-value">18.7%</div></div>
+            </div>
+            <div class="card" style="margin:0">
+                <div class="card-header">
+                    <span class="card-title">PCA 2D 散点图</span>
+                    <label class="view-toggle"><input type="checkbox" checked> 采样点列表</label>
+                </div>
+                <div class="card-body" style="padding:14px 18px 18px">
+                    <div class="scatter-wrap">${scatterSvg()}</div>
+                    <div class="viz-pointbar">
+                        <span class="tag tag-orange">已选点</span>
+                        <span class="vpb-id">doc-042</span>
+                        <span class="vpb-fields">title 竞速碳板跑鞋 · price 429 · category shoes</span>
+                        <div class="vpb-actions">
+                            <button class="btn btn-secondary btn-sm">查看文档</button>
+                            <button class="btn btn-secondary btn-sm">查看相似 TopK</button>
+                            <button class="btn btn-secondary btn-sm" data-copy>复制 ID</button>
+                            <button class="btn btn-secondary btn-sm">生成代码片段</button>
+                            <button class="vpb-close" title="取消选择">×</button>
+                        </div>
+                    </div>
+                    <div class="points-table">
+                        <div class="table-wrap table-scroll">
+                            <table class="data-table">
+                                <thead><tr><th>ID</th><th>字段摘要</th><th>操作</th></tr></thead>
+                                <tbody>
+                                    <tr class="is-on"><td><strong>doc-042</strong></td><td class="muted">竞速碳板跑鞋 · ¥429 · shoes</td><td><div class="row-actions"><button class="btn btn-secondary btn-sm">查看文档</button><button class="btn btn-secondary btn-sm">相似</button><button class="btn btn-secondary btn-sm">复制 ID</button><button class="btn btn-secondary btn-sm">片段</button></div></td></tr>
+                                    <tr><td>doc-014</td><td class="muted">轻量缓震跑步鞋 男款 · ¥299 · shoes</td><td><div class="row-actions"><button class="btn btn-secondary btn-sm">查看文档</button><button class="btn btn-secondary btn-sm">相似</button><button class="btn btn-secondary btn-sm">复制 ID</button><button class="btn btn-secondary btn-sm">片段</button></div></td></tr>
+                                    <tr><td>doc-101</td><td class="muted">日常训练跑鞋 · ¥269 · shoes</td><td><div class="row-actions"><button class="btn btn-secondary btn-sm">查看文档</button><button class="btn btn-secondary btn-sm">相似</button><button class="btn btn-secondary btn-sm">复制 ID</button><button class="btn btn-secondary btn-sm">片段</button></div></td></tr>
+                                    <tr><td>doc-207</td><td class="muted">轻量徒步鞋 · ¥359 · shoes</td><td><div class="row-actions"><button class="btn btn-secondary btn-sm">查看文档</button><button class="btn btn-secondary btn-sm">相似</button><button class="btn btn-secondary btn-sm">复制 ID</button><button class="btn btn-secondary btn-sm">片段</button></div></td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>`;
+}
+
+BOARDS.push({
+    id: 'b10',
+    no: '10',
+    title: '向量可视化 · 点选联动',
+    req: ['R-B4'],
+    desc: '点击散点命中最近点（≤8px）后，在图表下方出现操作条，不遮挡图表；查看文档沿用当前 seed / filter / topk 并高亮，查看相似填入向量，复制 ID 与生成片段就地完成。开启“采样点列表”后键盘用户可完成同样操作。',
+    states: ['点选操作条', '采样点列表', '复制 ID toast', '查看文档 / 相似 / 片段'],
+    side: '<b>页面画板</b><br>图表 500 高<br>操作条不覆盖图表',
+    screens: [
+        appShell({
+            tab: 'visualize', content: vizPage(),
+            overlay: `<div class="toast-container" style="top:176px"><div class="toast toast-success">已复制文档 ID：doc-042</div></div>`
+        })
+    ]
+});
+
+/* ============================================================
+ * 11 空态与降级
+ * ============================================================ */
+BOARDS.push({
+    id: 'b11',
+    no: '11',
+    title: '空态与降级 · 图表、搜索与跳转',
+    req: ['R-A2', 'R-B4', 'AC-B6'],
+    desc: 'Chart.js 本地文件缺失时图表区域给出可操作空态，表格照常可用；搜索无结果保留原有归因；可视化点选未命中不弹错，查看文档不在采样 / 取向量失败时明确告知，不伪造高亮。',
+    states: ['图表库缺失', '搜索无结果', '文档不在采样', '取向量失败', '预设存储失败'],
+    side: '<b>状态板</b><br>错误态必须可操作',
+    sheet: true,
+    screens: [
+        `<div class="sheet-grid" style="grid-template-columns:repeat(auto-fit,minmax(520px,1fr))">
+            <div class="sheet-card">
+                <div class="sheet-label"><b>A · Chart.js 缺失</b> 搜索柱状图 / PCA 散点图</div>
+                <div class="sheet-canvas is-plain">
+                    <div class="card" style="margin:0">
+                        <div class="card-header"><span class="card-title">相似度分布</span><span class="tag tag-gray">图表不可用</span></div>
+                        <div class="card-body" style="padding:14px">
+                            <div class="chart-fallback">
+                                <span class="cf-icon">▤</span>
+                                <span class="cf-title">图表库加载失败</span>
+                                <span class="cf-desc">请重新安装或检查 <code>static/vendor/chart.umd.min.js</code>。结果表格与文档数据仍可正常使用。</span>
+                                <button class="btn btn-secondary btn-sm">重新加载</button>
+                            </div>
+                            <div class="table-wrap" style="margin-top:12px">
+                                <table class="data-table">
+                                    <thead><tr><th>ID</th><th>相似度</th><th>title</th></tr></thead>
+                                    <tbody><tr><td>doc-014</td><td>93.0%</td><td>轻量缓震跑步鞋 男款</td></tr><tr><td>doc-007</td><td>91.0%</td><td>透气网面跑鞋 女款</td></tr></tbody>
+                                </table>
+                            </div>
+                            <div class="form-hint">控制台只输出一次可定位错误，不抛未捕获异常，不阻断页面。</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>B · 搜索无结果</b> 过滤条件归因与出口</div>
+                <div class="sheet-canvas is-plain">
+                    <div class="card" style="margin:0">
+                        <div class="card-header"><span class="card-title">搜索结果</span><span style="font-size:11.5px;color:var(--text-muted)">共 0 条结果</span></div>
+                        <div class="card-body">
+                            <div class="sample-notice info"><span>ℹ</span><div><strong>精确检索结果（非随机采样）。</strong><div style="margin-top:3px">TopK 10 · 过滤：category = 'boots'</div></div></div>
+                            <div class="empty-state" style="padding:30px 16px">
+                                <div class="empty-state-icon">🔎</div>
+                                <div class="empty-state-title">过滤条件没有匹配的文档</div>
+                                <div class="empty-state-desc">可调整或清空过滤条件后重新搜索。</div>
+                                <div class="empty-actions"><button class="btn btn-secondary btn-sm">清空过滤条件</button><button class="btn btn-secondary btn-sm">提高 TopK</button></div>
+                            </div>
+                            <div class="form-hint" style="text-align:center">无结果时“在代码中复现”与“导出结果”禁用，不生成空报告。</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>C · 可视化跳转反馈</b> 明确告知，不伪造高亮</div>
+                <div class="sheet-canvas" style="display:flex;flex-direction:column;gap:12px;align-items:flex-end;padding:24px">
+                    <div class="toast toast-warning toast-demo">该文档不在本次采样结果中，无法在文档页高亮</div>
+                    <div class="toast toast-error toast-demo">无法获取该点向量（not_found），已取消跳转</div>
+                    <div class="toast toast-error toast-demo">复制失败，请手动选择文档 ID：doc-042</div>
+                    <div class="form-hint" style="text-align:right;max-width:320px">点击图表空白处未命中（像素距离 &gt; 8px）时保持当前选择，不弹错。</div>
+                </div>
+            </div>
+            <div class="sheet-card">
+                <div class="sheet-label"><b>D · 预设存储失败</b> 不写入半条数据</div>
+                <div class="sheet-canvas" style="display:flex;flex-direction:column;gap:12px;align-items:flex-end;padding:24px">
+                    <div class="toast toast-error toast-demo">本地存储空间不足，预设未保存</div>
+                    <div class="toast toast-warning toast-demo">每个集合最多 20 条预设，请先删除旧预设</div>
+                    <div class="toast toast-error toast-demo">预设向量超过 128 KB，请改用查询报告导出</div>
+                    <div class="form-hint" style="text-align:right;max-width:320px">localStorage 不可用时提示“本地存储不可用 / 空间不足”，不写入半条数据。</div>
+                </div>
+            </div>
+        </div>`
+    ]
+});
+
+/* ============================================================
+ * 渲染 + 交互
+ * ============================================================ */
+function boardHtml(b) {
+    return `<section class="board" id="${b.id}">
+        <div class="board-head">
+            <div>
+                <div class="board-title-row">
+                    <span class="board-index">${b.no}</span>
+                    <h2 class="board-title">${b.title}</h2>
+                    <span class="board-req">${b.req.map(r => `<span class="req-chip">${r}</span>`).join('')}</span>
+                </div>
+                <p class="board-desc">${b.desc}</p>
+                <div class="chips">${b.states.map((s, i) => `<span class="chip ${i === 0 ? 'hot' : ''}">${s}</span>`).join('')}</div>
+            </div>
+            <div class="board-side">${b.side || '<b>1280 / 960</b><br>亮色 / 暗色'}</div>
+        </div>
+        <div class="board-stage ${b.sheet ? 'is-sheet' : ''}">
+            ${b.screens.map(s => artboardHtml(s, {
+                sheet: !!b.sheet,
+                url: b.sheet ? '组件状态板 · 非独立页面' : '127.0.0.1:8899 — DashVector-Manager'
+            })).join('')}
+        </div>
+    </section>`;
+}
+
+document.getElementById('nav-links').innerHTML = BOARDS.map(b =>
+    `<button class="nav-link" data-goto="${b.id}"><span class="nav-num">${b.no}</span><span>${b.title}</span></button>`
+).join('');
+
+document.getElementById('boards').innerHTML = BOARDS.map(boardHtml).join('');
+
+document.querySelectorAll('.artboard').forEach(a => a.classList.add('theme-light'));
+
+/* ---------------- 宽度 / 主题 / 缩放 ---------------- */
+let currentWidth = 1280;
+let currentTheme = 'light';
+let zoomMode = 'fit';
+
+function applyWidth(width) {
+    currentWidth = width;
+    document.querySelectorAll('.board-stage').forEach(stage => {
+        stage.style.setProperty('--board-w', width + 'px');
+        stage.querySelectorAll('[data-dim]').forEach(el => el.textContent = String(width));
+    });
+    applyZoom();
+}
+
+function applyTheme(theme) {
+    currentTheme = theme;
+    document.querySelectorAll('.board-stage').forEach(stage => {
+        stage.querySelectorAll('.artboard-group.is-clone').forEach(el => el.remove());
+        const bases = [...stage.querySelectorAll('.artboard-group:not(.is-clone)')];
+        bases.forEach(base => {
+            const art = base.querySelector('.artboard');
+            const label = base.querySelector('[data-theme-label]');
+            const applied = theme === 'compare' ? 'light' : theme;
+            art.classList.remove('theme-light', 'theme-dark');
+            art.classList.add('theme-' + applied);
+            if (label) label.textContent = applied === 'dark' ? '暗色' : '亮色';
+        });
+        if (theme === 'compare') {
+            bases.forEach(base => {
+                const clone = base.cloneNode(true);
+                clone.classList.add('is-clone');
+                const art = clone.querySelector('.artboard');
+                art.classList.remove('theme-light', 'theme-dark');
+                art.classList.add('theme-dark');
+                clone.querySelector('[data-theme-label]').textContent = '暗色';
+                base.after(clone);
+            });
+        }
+    });
+    document.body.classList.toggle('ui-dark', theme === 'dark');
+}
+
+function applyZoom() {
+    const main = document.querySelector('.proto-main');
+    const available = main.clientWidth - 68 - 42;
+    const fit = Math.max(0.42, Math.min(1, available / currentWidth));
+    const z = zoomMode === 'fit' ? fit : Number(zoomMode);
+    document.querySelectorAll('.artboard-group').forEach(group => { group.style.zoom = z; });
+    const hint = document.getElementById('tool-hint');
+    if (hint) hint.textContent = `11 组画板 · ${currentWidth} 宽 · ${{ light: '亮色', dark: '暗色', compare: '亮暗并排' }[currentTheme]} · 缩放 ${Math.round(z * 100)}%`;
+}
+
+document.getElementById('width-seg').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-w]');
+    if (!btn) return;
+    document.querySelectorAll('#width-seg button').forEach(b => b.classList.toggle('is-on', b === btn));
+    applyWidth(Number(btn.dataset.w));
+});
+
+document.getElementById('theme-seg').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-t]');
+    if (!btn) return;
+    document.querySelectorAll('#theme-seg button').forEach(b => b.classList.toggle('is-on', b === btn));
+    applyTheme(btn.dataset.t);
+});
+
+document.getElementById('zoom-seg').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-z]');
+    if (!btn) return;
+    document.querySelectorAll('#zoom-seg button').forEach(b => b.classList.toggle('is-on', b === btn));
+    zoomMode = btn.dataset.z;
+    applyZoom();
+});
+
+document.querySelectorAll('[data-goto]').forEach(btn => {
+    btn.addEventListener('click', () => {
+        const target = document.getElementById(btn.dataset.goto);
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        document.querySelectorAll('.nav-link').forEach(b => b.classList.toggle('is-on', b === btn));
+    });
+});
+
+/* 复制按钮的演示反馈 */
+let toastTimer = null;
+function protoToast(text, type = 'success') {
+    let el = document.getElementById('proto-toast');
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 'proto-toast';
+        el.className = 'proto-toast';
+        document.body.appendChild(el);
+    }
+    el.className = 'proto-toast is-show toast-' + type;
+    el.textContent = text;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('is-show'), 2200);
+}
+
+document.addEventListener('click', e => {
+    const copy = e.target.closest('[data-copy]');
+    if (copy) {
+        e.preventDefault();
+        const inDrawer = copy.closest('.query-drawer');
+        protoToast(inDrawer ? '片段已复制到剪贴板' : '已复制文档 ID：doc-042');
+        return;
+    }
+    const lang = e.target.closest('[data-lang]');
+    if (lang) {
+        lang.closest('.qd-tabs').querySelectorAll('.qd-tab').forEach(t => t.classList.toggle('is-on', t === lang));
+    }
+});
+
+applyWidth(1280);
+applyTheme('light');
+applyZoom();
+window.addEventListener('resize', () => { if (zoomMode === 'fit') applyZoom(); });
+</script>
+</body>
+</html>
+
+
+
+
+
