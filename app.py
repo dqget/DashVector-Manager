@@ -4689,7 +4689,7 @@ def build_config_info():
         'source_label': CONFIG_SOURCE_LABELS.get(source, '来源未知'),
         'platform': platform.system(),
         'app_root': base_dir,
-        'override': CONFIG_DIR_OVERRIDE is not None,
+        'override': bool(CONFIG_DIR_OVERRIDE),
         'env': {
             'name': CONFIG_DIR_ENV,
             'set': env_set,
