@@ -73,6 +73,13 @@ def test_version_endpoint_exposes_sdk_version():
     assert data['sdk_version'] == '1.0.23'
 
 
+def test_workflow_release_notes_include_manual_upgrade_notice():
+    workflow = WORKFLOW.read_text(encoding='utf-8')
+    assert 'v1.4.0 用户请手动升级一次' in workflow
+    assert '后续版本可恢复正常自动更新' in workflow
+    assert 'SHA256SUMS' in workflow
+
+
 def test_readmes_carry_manual_upgrade_notice():
     for name in ('README.md', 'README-zh.md'):
         text = (ROOT / name).read_text(encoding='utf-8')

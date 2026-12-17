@@ -114,3 +114,24 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          body: |
+            ## 重要：v1.4.0 用户请手动升级一次
+
+            v1.4.0 的检查更新存在超时缺陷，可能无法检测到本版本。请从本页手动下载并安装 v1.4.1 一次；升级不会删除已保存的连接、配置或本地数据。完成本次手动升级后，后续版本可恢复正常自动更新。
+
+            ## 本次更新
+
+            - 修复检查更新超时处理，更新失败时展示结构化错误码、重试、手动下载与复制诊断信息。
+            - Chart.js 改为随安装包本地分发，不再依赖 CDN；图表库缺失时降级为空态，其余功能仍可用。
+            - 搜索支持生成 Python / cURL 代码片段、查询预设（按集合隔离）、附带 query 报告的导出。
+            - 向量可视化支持点选采样点，并联动查看文档、相似 TopK、复制 ID 与生成代码片段。
+            - 新增 `--smoke-test` 与 Windows / macOS / Ubuntu 三平台 CI 测试矩阵。
+
+            ## 产物
+
+            - Windows x64：`DashVector-Manager.exe`
+            - macOS arm64：`DashVector-Manager-macOS-arm64.zip`
+            - `SHA256SUMS`（客户端自动更新校验清单）
+
+            请优先下载对应平台产物，并使用 `SHA256SUMS` 校验文件完整性。
+
