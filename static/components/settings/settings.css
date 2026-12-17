@@ -53,7 +53,7 @@ html.theme-anim, html.theme-anim *, html.theme-anim *::before, html.theme-anim *
 .dvm-settings-modal {
     background: var(--card-bg); border-radius: var(--radius);
     box-shadow: var(--shadow-lg);
-    width: 580px; max-width: 94vw; height: 480px; max-height: 84vh;
+    width: 600px; max-width: 94vw; height: 640px; max-height: 88vh;
     display: flex; flex-direction: column; overflow: hidden;
     animation: dvmModalIn .25s cubic-bezier(0.34, 1.4, 0.64, 1);
 }
@@ -282,6 +282,77 @@ html.theme-anim, html.theme-anim *, html.theme-anim *::before, html.theme-anim *
 .dvm-error-block .dvm-error-title { font-weight: 600; margin-bottom: 4px; }
 #dvmDataPane.is-error .dvm-btn { opacity: 1; }
 #dvmDataPane.is-error .dvm-error-block .dvm-btn { color: var(--error); border-color: var(--error); }
+
+/* ---- v1.4.1 更新失败降级 / 诊断信息 ---- */
+.gate-banner {
+    display: flex; align-items: flex-start; gap: 8px;
+    padding: 9px 10px; margin-bottom: 12px;
+    border-radius: 6px; background: var(--warning-light);
+    border: 1px solid var(--warning);
+    color: var(--warning); font-size: 11.5px; line-height: 1.65;
+}
+.gate-banner .gb-ic { flex: none; }
+.gate-banner b { font-weight: 600; }
+.gate-banner .btn-link {
+    background: none; border: 0; padding: 0; cursor: pointer;
+    color: var(--warning); font-weight: 600; text-decoration: underline;
+    font-size: inherit;
+}
+.update-error-card {
+    margin-top: 10px; padding: 12px 13px;
+    border: 1px solid var(--error); border-left: 3px solid var(--error);
+    border-radius: var(--radius); background: var(--card-bg);
+}
+.uec-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 5px; }
+.uec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--error); flex: none; }
+.uec-title { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.uec-code {
+    font-family: var(--mono); font-size: 10px; color: var(--error);
+    background: var(--error-light); border-radius: 4px; padding: 0 5px;
+}
+.uec-msg { margin: 0; font-size: 11.5px; color: var(--error); line-height: 1.65; word-break: break-word; }
+.uec-meta {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px;
+    margin: 10px 0; padding: 8px 0;
+    border-top: 1px solid var(--border-light); border-bottom: 1px solid var(--border-light);
+}
+.uec-meta div { min-width: 0; }
+.uec-meta dt { font-size: 10px; color: var(--text-muted); margin: 0 0 1px; }
+.uec-meta dd { margin: 0; font-size: 11px; color: var(--text); word-break: break-all; line-height: 1.5; }
+.uec-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.uec-url { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.uec-url input {
+    flex: 1; min-width: 0; font-family: var(--mono); font-size: 10px;
+    padding: 5px 8px; border: 1px solid var(--error); border-radius: 5px;
+    background: var(--error-light); color: var(--error);
+}
+.tag { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 10.5px; font-weight: 500; white-space: nowrap; }
+.tag-orange { background: var(--primary-light); color: var(--primary); }
+.tag-gray { background: var(--border-light); color: var(--text-muted); }
+
+/* ---- 诊断信息弹窗（剪贴板失败兜底） ---- */
+.dvm-diag-modal {
+    width: 640px; max-width: 94vw; height: 520px; max-height: 84vh;
+    background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow-lg);
+    display: flex; flex-direction: column; overflow: hidden;
+}
+.dvm-diag-head {
+    padding: 16px 20px; border-bottom: 1px solid var(--border-light);
+    display: flex; align-items: center; gap: 10px;
+}
+.dvm-diag-title { font-size: 15px; font-weight: 600; flex: 1; }
+.dvm-diag-body { flex: 1; min-height: 0; padding: 16px 20px; display: flex; flex-direction: column; gap: 10px; }
+.dvm-diag-textarea {
+    flex: 1; min-height: 0; width: 100%; resize: none;
+    font-family: var(--mono); font-size: 11px; line-height: 1.65;
+    background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 10px;
+}
+.dvm-diag-foot {
+    padding: 12px 20px; border-top: 1px solid var(--border-light);
+    display: flex; justify-content: flex-end; gap: 8px;
+}
 
 /* ---- 响应式：窄屏导航变横向、主题卡片纵向排列 ---- */
 @media (max-width: 560px) {

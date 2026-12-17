@@ -4,7 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DashVector-Manager</title>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <style>
         /* ==================== 基础重置 ==================== */
         *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -979,14 +978,127 @@
             background: var(--primary-light); padding: 2px 6px;
             border-radius: 4px; word-break: break-all;
         }
+        /* ==================== v1.4.1 查询交付组件 ==================== */
+        .btn-block { width: 100%; justify-content: center; }
+        .search-grid {
+            display: grid; grid-template-columns: 340px minmax(0, 1fr);
+            gap: 16px; align-items: start;
+        }
+        @media (max-width: 1100px) { .search-grid { grid-template-columns: 1fr; } }
+        .chip {
+            display: inline-flex; align-items: center; gap: 4px;
+            padding: 2px 7px; border-radius: 999px;
+            background: var(--border-light); color: var(--text-secondary);
+            font-size: 10.5px; white-space: nowrap;
+        }
+        .chart-fallback {
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            gap: 8px; min-height: 180px; padding: 28px;
+            border: 1px dashed var(--border); border-radius: var(--radius);
+            background: var(--bg); text-align: center;
+        }
+        .chart-fallback .cf-icon { font-size: 26px; opacity: .6; }
+        .chart-fallback .cf-title { font-size: 13px; font-weight: 600; }
+        .chart-fallback .cf-desc { font-size: 11.5px; color: var(--text-muted); max-width: 420px; line-height: 1.7; }
+
+        /* ---- 片段抽屉 ---- */
+        .drawer-overlay {
+            position: fixed; inset: 0; z-index: 1200;
+            background: rgba(0,0,0,.38); backdrop-filter: blur(1.5px);
+        }
+        [data-theme="dark"] .drawer-overlay { background: rgba(0,0,0,.6); }
+        .query-drawer {
+            position: fixed; top: 0; right: 0; bottom: 0; width: 640px; max-width: 94vw;
+            background: var(--card-bg); border-left: 1px solid var(--border);
+            box-shadow: -18px 0 40px rgba(0,0,0,.18);
+            display: flex; flex-direction: column; z-index: 1201;
+            animation: drawerIn .22s ease;
+        }
+        @keyframes drawerIn { from { transform: translateX(24px); opacity: .6; } to { transform: none; opacity: 1; } }
+        .qd-head { padding: 16px 20px; border-bottom: 1px solid var(--border-light); display: flex; align-items: flex-start; gap: 10px; }
+        .qd-title { font-size: 15px; font-weight: 600; }
+        .qd-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
+        .qd-close { margin-left: auto; background: none; border: 0; color: var(--text-muted); font-size: 20px; line-height: 1; padding: 2px 4px; }
+        .qd-close:hover { color: var(--text); }
+        .qd-meta { padding: 12px 20px 0; display: flex; flex-wrap: wrap; gap: 6px; }
+        .qd-tabs { display: flex; gap: 4px; padding: 12px 20px 0; border-bottom: 1px solid var(--border-light); }
+        .qd-tab {
+            border: 0; background: none; color: var(--text-muted); font-size: 12.5px;
+            padding: 7px 10px 8px; border-bottom: 2px solid transparent; font-family: var(--mono);
+        }
+        .qd-tab:hover { color: var(--text); }
+        .qd-tab.is-on { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
+        .qd-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 14px 20px; gap: 10px; overflow: auto; }
+        .qd-notice { display: flex; gap: 7px; padding: 8px 10px; border-radius: 6px; background: var(--success-light); color: var(--success); font-size: 11.5px; line-height: 1.6; }
+        .qd-notice.warn { background: var(--warning-light); color: var(--warning); }
+        .qd-notice.err { background: var(--error-light); color: var(--error); }
+        .code-block {
+            margin: 0; padding: 14px 16px; border-radius: var(--radius-sm);
+            background: #1e1e2e; color: #cdd6f4;
+            font-family: var(--mono); font-size: 11.5px; line-height: 1.7;
+            overflow: auto; white-space: pre; flex: 1; min-height: 240px;
+            user-select: text;
+        }
+        .qd-foot { padding: 12px 20px; border-top: 1px solid var(--border-light); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .qd-foot .qd-hint { flex: 1; min-width: 180px; font-size: 10.5px; color: var(--text-muted); line-height: 1.6; }
+        .qd-foot .qd-hint code { font-family: var(--mono); }
+
+        /* ---- 查询预设 ---- */
+        .preset-list { display: flex; flex-direction: column; gap: 8px; }
+        .preset-item {
+            display: flex; align-items: center; gap: 12px;
+            padding: 10px 12px; border: 1px solid var(--border-light);
+            border-radius: var(--radius); background: var(--card-bg);
+        }
+        .preset-item:hover { border-color: var(--primary); }
+        .preset-main { flex: 1; min-width: 0; }
+        .preset-name { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+        .preset-meta { margin-top: 3px; font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .preset-meta code { font-family: var(--mono); color: var(--text-secondary); background: var(--border-light); border-radius: 3px; padding: 0 4px; }
+        .preset-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+        .preset-empty { padding: 22px 16px; text-align: center; border: 1px dashed var(--border); border-radius: var(--radius); background: var(--bg); }
+        .preset-empty-title { font-size: 12.5px; font-weight: 600; margin-bottom: 4px; }
+        .preset-empty-desc { font-size: 11.5px; color: var(--text-muted); }
+        .preset-save-modal { width: 460px; max-width: 92vw; background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow-lg); overflow: hidden; }
+        .psm-head { padding: 16px 20px; border-bottom: 1px solid var(--border-light); display: flex; align-items: center; justify-content: space-between; }
+        .psm-title { font-size: 15px; font-weight: 600; }
+        .psm-body { padding: 18px 20px; }
+        .psm-summary { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+        .psm-count { float: right; font-size: 10.5px; color: var(--text-muted); font-family: var(--mono); }
+        .psm-foot { padding: 12px 20px; border-top: 1px solid var(--border-light); display: flex; justify-content: flex-end; gap: 8px; }
+        @media (max-width: 780px) {
+            .preset-item { align-items: flex-start; }
+            .preset-actions { margin-top: 2px; flex-wrap: wrap; }
+        }
+
+        /* ---- 可视化点选 ---- */
+        .viz-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .viz-toolbar select, .viz-toolbar input { width: auto; }
+        .viz-pointbar {
+            display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+            margin-top: 10px; padding: 10px 12px;
+            border: 1px solid var(--primary); border-radius: var(--radius);
+            background: var(--primary-light);
+        }
+        .vpb-id { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--primary); }
+        .vpb-fields { font-size: 11px; color: var(--text-secondary); min-width: 0; }
+        .vpb-actions { display: flex; gap: 5px; flex-wrap: wrap; margin-left: auto; }
+        .vpb-close { background: none; border: 0; color: var(--text-muted); font-size: 16px; padding: 0 4px; }
+        .points-table { margin-top: 12px; }
+        .points-table tr.is-on td { background: var(--primary-light); }
+        .view-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-secondary); }
+        .table-scroll { max-height: 260px; overflow: auto; }
     </style>
     <script>
-        // 设置组件资源基址：Flask 场景（8899 端口）同源加载；
-        // 静态预览场景（其他端口/直开页面）从本地 Flask 服务加载
+        // 静态资源基址：Flask 场景（8899 端口）同源加载；
+        // 静态预览场景（其他端口/直开页面）从本地 Flask 服务加载。
+        // 必须在本块内先确定基址，再加载本地 Chart.js（不再依赖 CDN）。
+        // 本块放在内联样式之后：settings.css 的暗色变量需覆盖前面的 :root 默认值。
         (function () {
             var onAppServer = /^(localhost|127\.0\.0\.1):8899$/.test(location.host);
             window.DVM_ASSET_BASE = onAppServer ? '' : 'http://localhost:8899';
             var base = window.DVM_ASSET_BASE;
+            document.write('<script src="' + base + '/static/vendor/chart.umd.min.js" onerror="window.__DVM_CHART_LOAD_FAILED__=true"><\/script>');
             document.write('<link rel="stylesheet" href="' + base + '/static/components/settings/settings.css">');
             document.write('<script src="' + base + '/static/components/settings/theme-early.js"><\/script>');
         })();
@@ -1206,6 +1318,8 @@
 <script>document.write('<script src="' + (window.DVM_ASSET_BASE || '') + '/static/components/settings/settings.js"><\/script>');</script>
 <!-- 更新浮窗的纯状态推导（与后端字段解耦，可被 node 单测） -->
 <script>document.write('<script src="' + (window.DVM_ASSET_BASE || '') + '/static/components/update-panel/update-status.js"><\/script>');</script>
+<!-- 查询交付纯函数：代码片段 / 查询报告 / 预设校验（可被 node 单测） -->
+<script>document.write('<script src="' + (window.DVM_ASSET_BASE || '') + '/static/components/query/query-tools.js"><\/script>');</script>
 
 <script>
 // ================================================================
@@ -1245,6 +1359,10 @@ const state = {
     lastSearchRequest: null,  // 最近一次成功搜索的请求参数（用于复制复现参数）
     pendingSimilar: null,     // 从文档/结果跳转到搜索页时待填充的 ID+向量
     visualizeSampleMeta: null, // /visualize 返回的统一采样元信息
+    vizPoints: [],            // 当前散点图采样点（点选/列表共用）
+    vizSelectedIndex: null,   // 当前选中的散点索引
+    vizPointListOpen: false,  // 采样点列表开关
+    sdkVersion: '',           // DashVector SDK 版本（/api/version 返回，片段注释使用）
     docSelection: new Set(),  // 文档页当前勾选的 ID（只作用于本页采样结果）
     importSession: null,      // 导入流程：{token, preview, dryRun, progress, collection}
     importTimer: null,        // 导入进度轮询定时器
@@ -1410,6 +1528,25 @@ function applyChartTheme() {
     Object.values(state.charts).forEach(c => { if (c) c.update(); });
 }
 
+/** Chart.js 缺失时只记录一次可定位错误，图表区域展示空态，其余表格照常渲染 */
+function chartReady() {
+    if (window.Chart) return true;
+    if (!window.__DVM_CHART_ERROR_LOGGED__) {
+        window.__DVM_CHART_ERROR_LOGGED__ = true;
+        console.error('[DVM] 图表库加载失败：static/vendor/chart.umd.min.js 不可用，图表区域已降级为空态。');
+    }
+    return false;
+}
+
+function chartFallbackHtml() {
+    return `<div class="chart-fallback">
+        <span class="cf-icon">▤</span>
+        <span class="cf-title">图表库加载失败</span>
+        <span class="cf-desc">请重新安装或检查 <code>static/vendor/chart.umd.min.js</code>。结果表格与文档数据仍可正常使用。</span>
+        <button class="btn btn-secondary btn-sm" onclick="location.reload()">重新加载</button>
+    </div>`;
+}
+
 // 接入设置组件：注入适配器（api / toast / 版本来源）与联动回调（更新引导、主题变化）
 DVMSettings.init({
     appName: 'DashVector-Manager',
@@ -1458,6 +1595,9 @@ const UpdatePanel = (() => {
         rate_limit: '请求被限流，更新失败',
         checksum: '校验不通过，更新失败',
         readonly: '无法自动更新（目录只读）',
+        not_found: '更新地址不存在',
+        upstream: '更新服务暂时不可用',
+        invalid_source: '更新源配置异常',
     };
 
     const view = {
@@ -1534,15 +1674,24 @@ const UpdatePanel = (() => {
 
     function defaultErrorText(kind) {
         if (kind === 'readonly') {
-            return '安装目录不可写，无法自动替换安装包。请手动下载新版本后覆盖安装，或将应用移动到有写入权限的目录。';
+            return '安装目录不可写，无法自动替换安装包。请手动下载覆盖安装，或把应用移动到有写入权限的目录。';
         }
         if (kind === 'rate_limit') {
-            return 'GitHub 请求过于频繁（403 限流），请稍后重试，也可手动下载新版本。';
+            return '检查更新失败：GitHub 请求过于频繁（403 限流）。请稍后重试，也可手动下载。';
         }
         if (kind === 'checksum') {
-            return '安装包校验不通过，已中止更新。请重试，或前往 Release 页手动下载。';
+            return '安装包校验不通过，已中止更新。请重试，或手动下载。';
         }
-        return '网络连接异常或超时，请检查网络或代理后重试，也可手动下载新版本。';
+        if (kind === 'not_found') {
+            return '检查更新失败：更新地址不存在（HTTP 404）。请手动下载最新版。';
+        }
+        if (kind === 'upstream') {
+            return '检查更新失败：GitHub 服务暂时不可用。请稍后重试，也可手动下载。';
+        }
+        if (kind === 'invalid_source') {
+            return '检查更新失败：更新源配置异常。请检查配置或手动下载。';
+        }
+        return '检查更新失败：网络连接异常或超时。请检查网络或代理后重试，也可手动下载。';
     }
 
     function titleOf(state) {
@@ -1615,8 +1764,13 @@ const UpdatePanel = (() => {
                     '已下载的安装包不会保留到下次启动。</div>';
             case 'error': {
                 const text = state.error || defaultErrorText(state.errorKind);
+                const code = (view.check && view.check.error_code) ||
+                    (view.progress && view.progress.error_code) || '';
+                const retryable = (view.check && view.check.retryable) !== false &&
+                    (view.progress && view.progress.retryable) !== false;
                 return `<div class="update-error-text clamped" id="update-error-text">${escapeHtml(text)}</div>` +
                     '<button class="update-expand" id="update-expand" data-action="expand-error" hidden>展开</button>' +
+                    (code ? `<div class="update-hint">错误码 ${escapeHtml(code)} · ${retryable ? '可重试' : '不可重试'}</div>` : '') +
                     (state.errorKind === 'readonly'
                         ? '<div class="update-hint">把应用移动到有写入权限的目录后重试，或手动下载覆盖安装。</div>'
                         : '');
@@ -1641,10 +1795,11 @@ const UpdatePanel = (() => {
                     button('later', '稍后', 'btn-secondary') +
                     button('ignore', '忽略此版本', 'btn-ghost');
             case 'error':
-                return (state.errorKind === 'readonly'
-                    ? ''
-                    : button('retry', '重试', 'btn-secondary')) +
+                return (!state.manualOnly && !['readonly', 'not_found', 'invalid_source'].includes(state.errorKind)
+                    ? button('retry', '重试', 'btn-secondary')
+                    : '') +
                     button('open', '手动下载', 'btn-primary') +
+                    button('diagnostics', '复制诊断信息', 'btn-secondary') +
                     button('close', '关闭', 'btn-ghost');
             case 'awaiting_restart':
                 // 不提供"下次启动再装"：关闭窗口会清掉已下载的 .new
@@ -1835,6 +1990,8 @@ const UpdatePanel = (() => {
         } catch (e) {
             view.progress = {
                 status: 'error', error: e.message || String(e),
+                error_code: (e.data && e.data.error_code) || null,
+                retryable: e.data && e.data.retryable,
                 downloaded_bytes: 0, total_bytes: 0,
             };
             render();
@@ -1849,7 +2006,11 @@ const UpdatePanel = (() => {
             view.progress = { status: 'applying', progress: 100 };
             render();
         } catch (e) {
-            view.progress = { status: 'error', error: e.message || String(e) };
+            view.progress = {
+                status: 'error', error: e.message || String(e),
+                error_code: (e.data && e.data.error_code) || null,
+                retryable: e.data && e.data.retryable,
+            };
             view.failedFrom = 'download';
             render();
         }
@@ -1859,7 +2020,46 @@ const UpdatePanel = (() => {
         const url = releaseUrl();
         apiCall('POST', '/api/open_url', { url })
             .then(() => showToast('已在系统浏览器中打开下载页', 'success'))
-            .catch(e => showToast(`打开失败：${e.message}。可手动访问 ${url}`, 'error'));
+            .catch(e => {
+                showToast(`打开失败：${e.message}。请手动复制下载地址`, 'error');
+                showCopyableTextModal('手动下载地址', url);
+            });
+    }
+
+    function diagnosticsFallbackText() {
+        const check = view.check || {};
+        const progress = view.progress || {};
+        const version = check.current_version || state.appVersion || '';
+        const lines = [
+            `DashVector-Manager v${version}`,
+            `${navigator.platform || ''} ${navigator.userAgent || ''}`.trim(),
+            `更新源 ${check.update_source || ''}`,
+            `上次检查 ${String(check.checked_at || '').replace('T', ' ').replace(/([+-]\d\d:\d\d|Z)$/, '')}`,
+            `错误 ${check.error_code || progress.error_code || ''}`,
+            check.error || progress.error || '',
+        ];
+        return lines.filter(Boolean).join('\n');
+    }
+
+    async function copyDiagnostics() {
+        let text = '';
+        let fallback = false;
+        try {
+            const data = await apiCall('GET', '/api/diagnostics');
+            text = JSON.stringify(data, null, 2);
+        } catch (e) {
+            fallback = true;
+            text = diagnosticsFallbackText();
+            showToast('诊断接口不可用，已复制基础信息', 'info');
+        }
+        const ok = await writeClipboardText(text);
+        if (ok) {
+            showToast(fallback ? '诊断接口不可用，已复制基础信息' : '诊断信息已复制',
+                fallback ? 'info' : 'success');
+            return;
+        }
+        showToast('复制失败，请手动选择诊断信息', 'error');
+        showCopyableTextModal('诊断信息', text);
     }
 
     function later() {
@@ -1905,6 +2105,7 @@ const UpdatePanel = (() => {
             case 'later': later(); break;
             case 'ignore': ignore(); break;
             case 'open': openManual(); break;
+            case 'diagnostics': copyDiagnostics(); break;
             case 'apply': applyNow(); break;
             case 'expand-error':
                 view.errorExpanded = !view.errorExpanded;
@@ -1935,7 +2136,11 @@ const UpdatePanel = (() => {
         } catch (e) {
             view.checking = false;
             if (manual) {
-                view.check = { error: e.message || String(e), has_update: false };
+                view.check = Object.assign(
+                    { has_update: false },
+                    e.data || {},
+                    { error: (e.data && e.data.error) || e.message || String(e) }
+                );
                 view.hidden = false;
             } else {
                 view.check = null;      // 自动检查失败静默，不打扰首页操作
@@ -2005,12 +2210,16 @@ function initVersionBadge() {
         text.textContent = 'v' + v;
         state.appVersion = v;
     };
-    // 静态预览场景下 Jinja 未渲染（占位符原样显示），回退为接口获取
-    if (text.textContent.includes('{' + '{')) {
-        apiCall('GET', '/api/version')
-            .then(d => applyVersion(d.version))
-            .catch(() => {});
-    } else {
+    // 静态预览场景下 Jinja 未渲染（占位符原样显示），回退为接口获取；
+    // 同时读取 SDK 版本，供代码片段注释与报告使用（不在前端维护多份版本号）。
+    const needsVersion = text.textContent.includes('{' + '{');
+    apiCall('GET', '/api/version')
+        .then(d => {
+            if (d && d.sdk_version) state.sdkVersion = d.sdk_version;
+            if (needsVersion && d && d.version) applyVersion(d.version);
+        })
+        .catch(() => {});
+    if (!needsVersion) {
         state.appVersion = text.textContent.replace(/^v/, '');
     }
     // 徽标是浮窗的第二入口：有更新状态时恢复浮窗，否则打开设置-关于页
@@ -3742,6 +3951,41 @@ async function writeClipboardText(text) {
     }
 }
 
+/** 剪贴板不可用时的兜底：展示只读、可全选的文本，不静默失败 */
+function showCopyableTextModal(title, text) {
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay show';
+    overlay.innerHTML = `<div class="modal" style="width:560px;max-width:92vw">
+        <div class="modal-header">
+            <span class="modal-title">${escapeHtml(title)}</span>
+            <button class="modal-close" type="button">×</button>
+        </div>
+        <div class="modal-body">
+            <div class="form-hint" style="margin-bottom:8px">复制失败或需要手动操作时，请选择下方文本后按 Ctrl/Cmd + C。</div>
+            <textarea class="form-textarea" readonly style="min-height:180px;font-family:var(--mono);font-size:11.5px"></textarea>
+        </div>
+        <div class="modal-footer">
+            <button class="btn btn-secondary" type="button" data-close>关闭</button>
+            <button class="btn btn-primary" type="button" data-copy>⧉ 重新复制</button>
+        </div>
+    </div>`;
+    document.body.appendChild(overlay);
+    const area = overlay.querySelector('textarea');
+    area.value = text;
+    area.focus();
+    area.select();
+    const close = () => overlay.remove();
+    overlay.querySelector('.modal-close').onclick = close;
+    overlay.querySelector('[data-close]').onclick = close;
+    overlay.onclick = e => { if (e.target === overlay) close(); };
+    overlay.querySelector('[data-copy]').onclick = async () => {
+        area.focus();
+        area.select();
+        const ok = await writeClipboardText(text);
+        showToast(ok ? '已复制' : '复制失败，请手动选择文本', ok ? 'success' : 'error');
+    };
+}
+
 async function copyNotFoundIds(btn) {
     const ids = state.documentsNotFound || [];
     if (!ids.length) return;
@@ -3792,6 +4036,49 @@ async function exportCurrentView(source) {
     const toggle = document.getElementById(isDocs ? 'doc-export-vector' : 'search-export-vector');
     const includeVector = !!(toggle && toggle.checked);
 
+    // 搜索结果自动附带查询报告：query.json / README.md / 可选片段由前端组装
+    let queryPayload = null;
+    let snippetPayload = null;
+    if (!isDocs) {
+        const last = state.lastSearchRequest || currentSearchDraft();
+        if (last) {
+            const model = last.embedding_model || null;
+            queryPayload = {
+                mode: last.mode,
+                input: {
+                    text: last.mode === 'text' ? (last.text || null) : null,
+                    doc_id: last.mode === 'id' ? (last.doc_id || last.id || null) : null,
+                    vector: last.mode === 'vector' && Array.isArray(last.vector) ? last.vector : null,
+                    vector_dimension: last.dimension || (Array.isArray(last.vector) ? last.vector.length : null)
+                },
+                filter: last.filter || '',
+                filter_conditions: last.filter_conditions || [],
+                filter_logic: last.filter_logic || 'and',
+                topk: last.topk || 10,
+                include_vector: last.include_vector !== false,
+                embedding: {
+                    name: model ? model.name : null,
+                    provider: model ? model.provider : null,
+                    model: model ? model.model : null,
+                    dimension: model ? model.dimension : (last.dimension || null)
+                },
+                metric: last.metric || 'unknown',
+                score_semantics: last.score_semantics || null,
+                method: 'exact_query',
+                sampled: false,
+                seed: null
+            };
+            if (window.DVMQueryTools) {
+                try {
+                    const snippets = DVMQueryTools.buildSnippet(last);
+                    snippetPayload = { python: snippets.python, curl: snippets.curl };
+                } catch (e) {
+                    snippetPayload = null;   // 片段不合法时仍导出报告，不带半截代码
+                }
+            }
+        }
+    }
+
     try {
         const resp = await fetch(
             API_BASE + `/api/collections/${encodeURIComponent(state.selectedCollection)}/docs/export`,
@@ -3803,7 +4090,9 @@ async function exportCurrentView(source) {
                     meta: meta || {},
                     include_vector: includeVector,
                     format: 'jsonl',
-                    source
+                    source,
+                    query: queryPayload,
+                    snippet: snippetPayload
                 })
             }
         );
@@ -3824,7 +4113,12 @@ async function exportCurrentView(source) {
         link.click();
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showToast(`已导出 ${docs.length} 条文档${includeVector ? '（含向量）' : ''}`, 'success');
+        showToast(
+            isDocs
+                ? `已导出 ${docs.length} 条文档${includeVector ? '（含向量）' : ''}`
+                : `已导出 ${docs.length} 条结果（含查询报告）`,
+            'success'
+        );
     } catch (e) {
         showToast('导出失败: ' + e.message, 'error');
     }
@@ -5120,11 +5414,488 @@ async function restoreBackup(filename) {
 // ================================================================
 //  向量搜索页
 // ================================================================
+// ================================================================
+//  查询交付：代码片段 / 查询预设 / 查询报告
+// ================================================================
+const QUERY_MODE_LABELS = { vector: '向量', id: 'ID', text: '文本' };
+
+function queryToolsReady() {
+    if (window.DVMQueryTools) return true;
+    showToast('查询工具模块加载失败，请检查 static/components/query/query-tools.js', 'error');
+    return false;
+}
+
+function findEmbeddingModel(name) {
+    return (state.embeddingModels || []).find(m => m.name === name) || null;
+}
+
+/** 当前搜索表单的快照（用于保存预设 / 生成片段 / 导出报告） */
+function currentSearchDraft() {
+    const modeEl = document.getElementById('search-mode');
+    if (!modeEl) return null;
+    const mode = modeEl.value;
+    let vector = null;
+    if (mode === 'vector') {
+        const raw = (document.getElementById('search-vector') || {}).value || '';
+        try {
+            const parsed = JSON.parse(raw.trim());
+            if (Array.isArray(parsed)) vector = parsed;
+        } catch (e) { vector = null; }
+    }
+    const modelName = mode === 'text'
+        ? ((document.getElementById('search-embedding-model') || {}).value || '')
+        : '';
+    const model = findEmbeddingModel(modelName);
+    return {
+        collection: state.selectedCollection,
+        mode,
+        text: mode === 'text' ? ((document.getElementById('search-text') || {}).value || '').trim() : null,
+        doc_id: mode === 'id' ? ((document.getElementById('search-id') || {}).value || '').trim() : null,
+        vector,
+        dimension: state.documentDimension,
+        filter: ((document.getElementById('search-filter') || {}).value || '').trim(),
+        filter_conditions: collectFilterConditions('search'),
+        filter_logic: getFilterBuilder('search').logic,
+        topk: parseInt((document.getElementById('search-topk') || {}).value) || 10,
+        include_vector: !!(document.getElementById('search-include-vector') || {}).checked,
+        embedding_model: model ? {
+            name: model.name,
+            model: model.model,
+            provider: model.provider,
+            dimension: model.dimension
+        } : null,
+        sdk_version: state.sdkVersion || ''
+    };
+}
+
+function presetSummaryHtml(preset) {
+    const modeLabel = QUERY_MODE_LABELS[preset.mode] || preset.mode;
+    const tagClass = preset.mode === 'text' ? 'tag-blue' : (preset.mode === 'id' ? 'tag-gray' : 'tag-orange');
+    let input = '';
+    if (preset.mode === 'text') input = preset.text || '';
+    else if (preset.mode === 'id') input = preset.doc_id || '';
+    else input = `向量 ${(preset.vector || []).length} 维`;
+    const filter = preset.filter
+        ? `<code>${escapeHtml(preset.filter)}</code>`
+        : '<span>无</span>';
+    const model = preset.embedding_model ? ` · 模型 ${escapeHtml(preset.embedding_model)}` : '';
+    return {
+        tag: `<span class="tag ${tagClass}">${modeLabel}</span>`,
+        meta: `TopK ${escapeHtml(preset.topk)} · filter ${filter} · ${escapeHtml(input)}${model}`
+    };
+}
+
+function renderQueryPresets() {
+    const body = document.getElementById('query-presets-body');
+    const countEl = document.getElementById('query-presets-count');
+    if (!body) return;
+    if (!queryToolsReady()) {
+        body.innerHTML = '<div class="form-hint">查询工具模块不可用，无法读取本地预设。</div>';
+        return;
+    }
+    const result = DVMQueryTools.listPresets(window.localStorage, state.selectedCollection);
+    const presets = result.presets || [];
+    if (countEl) {
+        countEl.textContent = `当前集合 ${state.selectedCollection} · ${presets.length} / ${DVMQueryTools.PRESET_MAX_PER_COLLECTION}`;
+    }
+    if (result.corrupted) {
+        console.warn('[DVM] 查询预设数据损坏，已回退为空列表；原数据在下次保存前不会被覆盖。');
+    }
+    if (!presets.length) {
+        body.innerHTML = `<div class="preset-empty">
+            <div class="empty-state-icon" style="font-size:28px">☆</div>
+            <div class="preset-empty-title">暂无查询预设</div>
+            <div class="preset-empty-desc">配置好一次搜索后点击『另存为预设』。</div>
+        </div>`;
+        return;
+    }
+    body.innerHTML = `<div class="preset-list">${presets.map(preset => {
+        const summary = presetSummaryHtml(preset);
+        return `<div class="preset-item">
+            <div class="preset-main">
+                <div class="preset-name">${escapeHtml(preset.name)} ${summary.tag}</div>
+                <div class="preset-meta">${summary.meta}</div>
+            </div>
+            <div class="preset-actions">
+                <button class="btn btn-primary btn-sm" onclick="applyQueryPreset('${escapeAttr(preset.id)}')">应用</button>
+                <button class="btn btn-ghost btn-sm" onclick="renameQueryPreset('${escapeAttr(preset.id)}')">重命名</button>
+                <button class="btn btn-ghost btn-sm" style="color:var(--error)" onclick="deleteQueryPreset('${escapeAttr(preset.id)}')">删除</button>
+            </div>
+        </div>`;
+    }).join('')}</div>`;
+}
+
+function closePresetModal() {
+    const overlay = document.getElementById('preset-name-modal');
+    if (overlay) overlay.remove();
+}
+
+/**
+ * 预设名称弹窗：保存 / 重命名共用。
+ * onConfirm(name) 返回 Promise<boolean>，false 时保持弹窗打开。
+ */
+function openPresetNameModal({ title, value = '', summaryHtml = '', confirmText = '保存预设', onConfirm }) {
+    closePresetModal();
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay show';
+    overlay.id = 'preset-name-modal';
+    overlay.innerHTML = `<div class="preset-save-modal">
+        <div class="psm-head">
+            <span class="psm-title">${escapeHtml(title)}</span>
+            <button class="modal-close" id="psm-close">&times;</button>
+        </div>
+        <div class="psm-body">
+            <div class="form-group" style="margin-bottom:10px">
+                <label class="form-label">预设名称 <span class="psm-count" id="psm-count">0 / 40</span></label>
+                <input class="form-input" id="psm-name" maxlength="40" placeholder="如：跑鞋 · 价格>100">
+            </div>
+            ${summaryHtml || ''}
+            <div class="dvm-note" style="margin-top:12px"><span class="ic">ℹ</span><span>每集合最多 20 条；同名保存会提示覆盖。预设只保存在本机 localStorage。</span></div>
+        </div>
+        <div class="psm-foot">
+            <button class="btn btn-secondary btn-sm" id="psm-cancel">取消</button>
+            <button class="btn btn-primary btn-sm" id="psm-save">${escapeHtml(confirmText)}</button>
+        </div>
+    </div>`;
+    document.body.appendChild(overlay);
+    const input = overlay.querySelector('#psm-name');
+    const count = overlay.querySelector('#psm-count');
+    input.value = value;
+    const updateCount = () => { count.textContent = `${input.value.trim().length} / 40`; };
+    updateCount();
+    input.addEventListener('input', updateCount);
+    input.focus();
+    input.select();
+    const close = () => overlay.remove();
+    overlay.querySelector('#psm-close').onclick = close;
+    overlay.querySelector('#psm-cancel').onclick = close;
+    overlay.onclick = e => { if (e.target === overlay) close(); };
+    overlay.querySelector('#psm-save').onclick = async () => {
+        const name = input.value.trim();
+        const saved = await onConfirm(name);
+        if (saved) close();
+    };
+    input.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            overlay.querySelector('#psm-save').click();
+        }
+    });
+}
+
+function openPresetSaveModal() {
+    if (!queryToolsReady()) return;
+    const draft = currentSearchDraft();
+    if (!draft) {
+        showToast('当前不在搜索页，无法保存预设', 'error');
+        return;
+    }
+    const summary = `<div class="form-hint" style="margin-bottom:6px">将保存以下查询参数（不含结果与凭据）：</div>
+        <div class="psm-summary">
+            <span class="tag tag-blue">${QUERY_MODE_LABELS[draft.mode] || draft.mode}</span>
+            <span class="chip">TopK ${escapeHtml(draft.topk)}</span>
+            <span class="chip">include_vector = ${draft.include_vector}</span>
+            ${draft.embedding_model ? `<span class="chip">${escapeHtml(draft.embedding_model.name)}</span>` : ''}
+        </div>
+        <div class="psm-summary">
+            <span class="mono" style="font-size:10.5px;color:var(--text-secondary);background:var(--border-light);padding:3px 7px;border-radius:4px">${draft.filter ? escapeHtml(draft.filter) : '无过滤条件'}</span>
+        </div>`;
+    openPresetNameModal({
+        title: '另存为预设',
+        summaryHtml: summary,
+        onConfirm: async name => {
+            const preset = Object.assign({}, draft, { name });
+            const validation = DVMQueryTools.validatePreset(preset);
+            if (!validation.ok) {
+                showToast(validation.errors[0], 'error');
+                return false;
+            }
+            let result = DVMQueryTools.savePreset(
+                window.localStorage, state.selectedCollection, preset, { overwrite: false });
+            if (result.duplicate) {
+                const ok = await showConfirm({
+                    title: '覆盖预设',
+                    message: `预设 <b>${escapeHtml(name)}</b> 已存在，是否覆盖？`,
+                    confirmText: '覆盖',
+                    icon: '⚠'
+                });
+                if (!ok) return false;
+                result = DVMQueryTools.savePreset(
+                    window.localStorage, state.selectedCollection, preset, { overwrite: true });
+            }
+            if (!result.ok) {
+                showToast(result.error || '预设未保存', 'error');
+                return false;
+            }
+            showToast('预设已保存', 'success');
+            renderQueryPresets();
+            return true;
+        }
+    });
+}
+
+function presetById(id) {
+    if (!queryToolsReady()) return null;
+    const result = DVMQueryTools.listPresets(window.localStorage, state.selectedCollection);
+    return (result.presets || []).find(item => item.id === id) || null;
+}
+
+function renameQueryPreset(id) {
+    const preset = presetById(id);
+    if (!preset) { showToast('预设不存在', 'error'); return; }
+    openPresetNameModal({
+        title: '重命名预设',
+        value: preset.name,
+        confirmText: '确认重命名',
+        onConfirm: name => {
+            const result = DVMQueryTools.renamePreset(
+                window.localStorage, state.selectedCollection, id, name);
+            if (!result.ok) {
+                showToast(result.error || '重命名失败', 'error');
+                return false;
+            }
+            showToast('预设已重命名', 'success');
+            renderQueryPresets();
+            return true;
+        }
+    });
+}
+
+async function deleteQueryPreset(id) {
+    const preset = presetById(id);
+    if (!preset) { showToast('预设不存在', 'error'); return; }
+    const ok = await showConfirm({
+        title: '删除预设',
+        message: `确定删除预设 <b>${escapeHtml(preset.name)}</b>？删除立即生效，不做回收站。`,
+        confirmText: '删除',
+        icon: '🗑'
+    });
+    if (!ok) return;
+    const result = DVMQueryTools.deletePreset(window.localStorage, state.selectedCollection, id);
+    if (!result.ok) {
+        showToast(result.error || '删除失败', 'error');
+        return;
+    }
+    showToast('预设已删除', 'success');
+    renderQueryPresets();
+}
+
+async function applyQueryPreset(id) {
+    const preset = presetById(id);
+    if (!preset) { showToast('预设不存在', 'error'); return; }
+    const modeEl = document.getElementById('search-mode');
+    if (!modeEl) { showToast('当前不在搜索页', 'error'); return; }
+    modeEl.value = preset.mode || 'text';
+    toggleSearchMode();
+    if (preset.mode === 'text') {
+        const textEl = document.getElementById('search-text');
+        if (textEl) textEl.value = preset.text || '';
+        const modelEl = document.getElementById('search-embedding-model');
+        if (modelEl && preset.embedding_model) modelEl.value = preset.embedding_model;
+    } else if (preset.mode === 'id') {
+        const idEl = document.getElementById('search-id');
+        if (idEl) idEl.value = preset.doc_id || '';
+    } else {
+        const vectorEl = document.getElementById('search-vector');
+        if (vectorEl) vectorEl.value = Array.isArray(preset.vector) ? JSON.stringify(preset.vector) : '';
+        const note = document.getElementById('similar-source-note');
+        if (note) note.style.display = 'none';
+    }
+    const topkEl = document.getElementById('search-topk');
+    if (topkEl) topkEl.value = String(preset.topk || 10);
+    const filterEl = document.getElementById('search-filter');
+    if (filterEl) filterEl.value = preset.filter || '';
+    const includeEl = document.getElementById('search-include-vector');
+    if (includeEl) includeEl.checked = preset.include_vector !== false;
+
+    // 结构化条件与表达式一起恢复：表达式直接写入输入框，避免等待后端预览
+    const fb = getFilterBuilder('search');
+    fb.logic = preset.filter_logic === 'or' ? 'or' : 'and';
+    fb.conditions = (preset.filter_conditions && preset.filter_conditions.length
+        ? preset.filter_conditions.map(item => ({
+            field: item.field || '',
+            operator: item.operator || '=',
+            value_type: item.value_type || 'string',
+            value: item.value === undefined || item.value === null ? '' : String(item.value)
+        }))
+        : [newFilterCondition()]);
+    fb.expression = preset.filter || '';
+    fb.error = '';
+    renderFilterBuilder('search');
+
+    let ready = true;
+    if (preset.mode === 'vector') {
+        ready = Array.isArray(preset.vector) && preset.vector.length > 0;
+    } else if (preset.mode === 'id') {
+        ready = !!String(preset.doc_id || '').trim();
+    } else {
+        const presetModel = preset.embedding_model ? findEmbeddingModel(preset.embedding_model) : null;
+        if (preset.embedding_model && !presetModel) {
+            showToast('预设中的 Embedding 模型不存在，请重新选择模型后再搜索', 'error');
+            return;
+        }
+        const modelEl = document.getElementById('search-embedding-model');
+        ready = !!String(preset.text || '').trim() && !!(modelEl && modelEl.value);
+    }
+    if (!ready) {
+        showToast('已填充预设参数，请补全必填项后搜索', 'info');
+        return;
+    }
+    await performSearch();
+}
+
+/* ---------------- 代码片段抽屉 ---------------- */
+
+function snippetChips(input) {
+    const chips = [
+        QUERY_MODE_LABELS[input.mode] || input.mode,
+        `TopK ${input.topk || 10}`
+    ];
+    if (input.include_vector !== false) chips.push('include_vector = true');
+    if (input.embedding_model && input.embedding_model.name) chips.push(input.embedding_model.name);
+    if (input.embedding_model && input.embedding_model.model) chips.push(input.embedding_model.model);
+    if (input.dimension) chips.push(`${input.dimension} 维`);
+    const filterCount = (input.filter_conditions || []).length;
+    if (input.filter || filterCount) chips.push(`filter ${filterCount || 1} 组`);
+    return chips.map(text => `<span class="chip">${escapeHtml(text)}</span>`).join('');
+}
+
+function closeSnippetDrawer() {
+    const overlay = document.getElementById('snippet-overlay');
+    const drawer = document.getElementById('snippet-drawer');
+    if (overlay) overlay.remove();
+    if (drawer) drawer.remove();
+    document.removeEventListener('keydown', snippetEscHandler);
+}
+
+function snippetEscHandler(event) {
+    if (event.key === 'Escape') closeSnippetDrawer();
+}
+
+function openSnippetDrawer(input) {
+    if (!queryToolsReady()) return;
+    let snippets = null;
+    let error = '';
+    try {
+        snippets = DVMQueryTools.buildSnippet(input);
+    } catch (e) {
+        error = e.message || String(e);
+    }
+    closeSnippetDrawer();
+    const modeLabel = QUERY_MODE_LABELS[input.mode] || input.mode;
+    const overlay = document.createElement('div');
+    overlay.className = 'drawer-overlay';
+    overlay.id = 'snippet-overlay';
+    const drawer = document.createElement('aside');
+    drawer.className = 'query-drawer';
+    drawer.id = 'snippet-drawer';
+    drawer.innerHTML = `<div class="qd-head">
+            <div>
+                <div class="qd-title">在代码中复现</div>
+                <div class="qd-sub">${escapeHtml(input.collection || '')} · ${escapeHtml(modeLabel)}模式 · TopK ${escapeHtml(input.topk || 10)}</div>
+            </div>
+            <button class="qd-close" id="snippet-close" title="关闭">×</button>
+        </div>
+        <div class="qd-meta">${snippetChips(input)}</div>
+        <div class="qd-tabs">
+            <button class="qd-tab ${error ? '' : 'is-on'}" data-snippet-lang="python">Python</button>
+            <button class="qd-tab" data-snippet-lang="curl">cURL</button>
+        </div>
+        <div class="qd-body" id="snippet-body">
+            ${error ? `<div class="qd-notice err"><span>⚠</span><span>${escapeHtml(error)}，无法生成代码片段。</span></div>
+                <div class="empty-state" style="padding:26px 16px;border:1px dashed var(--border);border-radius:8px">
+                    <div class="empty-state-icon">▦</div>
+                    <div class="empty-state-title">改用查询报告导出</div>
+                    <div class="empty-state-desc">报告会保留完整 query.json 与原始参数，可在本地读取向量后复现。</div>
+                </div>` : '<pre class="code-block" id="snippet-code"></pre>'}
+        </div>
+        <div class="qd-foot">
+            <div class="qd-hint">片段基于 <code>DashVector SDK ${escapeHtml(input.sdk_version || (window.DVMQueryTools && DVMQueryTools.DEFAULT_SDK_VERSION) || '1.0.23')}</code>；占位符不含真实 API Key / Endpoint。</div>
+            <button class="btn btn-secondary btn-sm" id="snippet-foot-close">关闭</button>
+            <button class="btn btn-primary btn-sm" id="snippet-copy" ${error ? 'disabled' : ''}>⧉ 复制片段</button>
+        </div>`;
+    document.body.appendChild(overlay);
+    document.body.appendChild(drawer);
+    document.addEventListener('keydown', snippetEscHandler);
+
+    let lang = 'python';
+    const codeEl = drawer.querySelector('#snippet-code');
+    const renderLang = () => {
+        drawer.querySelectorAll('[data-snippet-lang]').forEach(btn => {
+            btn.classList.toggle('is-on', btn.dataset.snippetLang === lang);
+        });
+        if (codeEl && snippets) codeEl.textContent = snippets[lang] || '';
+    };
+    drawer.querySelectorAll('[data-snippet-lang]').forEach(btn => {
+        btn.onclick = () => { lang = btn.dataset.snippetLang; renderLang(); };
+    });
+    renderLang();
+
+    const close = () => closeSnippetDrawer();
+    overlay.onclick = close;
+    drawer.querySelector('#snippet-close').onclick = close;
+    drawer.querySelector('#snippet-foot-close').onclick = close;
+    const copyBtn = drawer.querySelector('#snippet-copy');
+    copyBtn.onclick = async () => {
+        if (!snippets) return;
+        const text = snippets[lang] || '';
+        const ok = await writeClipboardText(text);
+        if (ok) {
+            showToast('片段已复制', 'success');
+            return;
+        }
+        showToast('复制失败，请手动选择代码块文本', 'error');
+        const body = drawer.querySelector('#snippet-body');
+        if (body && !body.querySelector('.qd-notice.err')) {
+            body.insertAdjacentHTML('afterbegin',
+                '<div class="qd-notice err"><span>⚠</span><span>复制失败，请手动选择下方代码后按 Ctrl/Cmd + C。</span></div>');
+        }
+        if (codeEl) {
+            const range = document.createRange();
+            range.selectNodeContents(codeEl);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+        }
+    };
+    copyBtn.focus();
+}
+
+function openSnippetForSearch() {
+    if (!state.searchResults.length) {
+        showToast('当前没有搜索结果，无法生成片段', 'error');
+        return;
+    }
+    if (!state.lastSearchRequest) {
+        showToast('缺少本次搜索参数，无法生成片段', 'error');
+        return;
+    }
+    openSnippetDrawer(state.lastSearchRequest);
+}
+
+function openSnippetForDocId(id) {
+    openSnippetDrawer({
+        collection: state.selectedCollection,
+        mode: 'id',
+        doc_id: id,
+        vector: null,
+        text: null,
+        dimension: state.documentDimension,
+        filter: '',
+        filter_conditions: [],
+        filter_logic: 'and',
+        topk: 10,
+        include_vector: true,
+        embedding_model: null,
+        sdk_version: state.sdkVersion || ''
+    });
+}
+
 function renderSearch() {
     document.getElementById('tab-content').innerHTML = `
-        <div class="grid-2">
+        <div class="search-grid">
             <div class="card">
-                <div class="card-header"><span class="card-title">搜索参数</span></div>
+                <div class="card-header"><span class="card-title">搜索参数</span><span class="tag tag-blue">精确 TopK 检索</span></div>
                 <div class="card-body">
                     <div class="form-group">
                         <label class="form-label">搜索方式</label>
@@ -5185,18 +5956,21 @@ function renderSearch() {
                     </div>
 
                     <button class="btn btn-primary" onclick="performSearch()" style="width:100%">搜索</button>
+                    <div style="border-top:1px solid var(--border-light);margin:14px 0 10px"></div>
+                    <button class="btn btn-secondary btn-block" onclick="openPresetSaveModal()">＋ 另存为预设</button>
                 </div>
             </div>
 
             <div class="card">
                 <div class="card-header">
                     <span class="card-title">搜索结果</span>
-                    <div style="display:flex;align-items:center;gap:10px">
+                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
                         <span id="result-count" style="font-size:13px;color:var(--text-muted)"></span>
                         <label style="font-size:12px;color:var(--text-secondary)">
                             <input type="checkbox" id="search-export-vector"> 含向量
                         </label>
-                        <button class="btn btn-secondary btn-sm" onclick="exportCurrentView('search')">导出结果</button>
+                        <button class="btn btn-secondary btn-sm" id="snippet-btn" onclick="openSnippetForSearch()" disabled title="暂无搜索结果：先完成一次查询再生成片段">〈/〉 在代码中复现</button>
+                        <button class="btn btn-secondary btn-sm" id="search-export-btn" onclick="exportCurrentView('search')" disabled title="暂无搜索结果：先完成一次查询再导出">导出结果</button>
                     </div>
                 </div>
                 <div class="card-body" id="search-results">
@@ -5210,6 +5984,14 @@ function renderSearch() {
 
         <div class="card" style="margin-top:16px">
             <div class="card-header">
+                <span class="card-title">查询预设</span>
+                <span id="query-presets-count" style="font-size:11.5px;color:var(--text-muted)"></span>
+            </div>
+            <div class="card-body" id="query-presets-body"></div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+            <div class="card-header">
                 <span class="card-title">最近查询（最多 20 条）</span>
                 <button class="btn btn-ghost btn-sm" onclick="clearSearchHistory()">清空历史</button>
             </div>
@@ -5219,6 +6001,7 @@ function renderSearch() {
     renderFilterBuilder('search');
     setFilterFieldOptions('search', searchFieldKeys());
     renderSearchHistory();
+    renderQueryPresets();
     if (state.pendingSimilar) {
         const pending = state.pendingSimilar;
         state.pendingSimilar = null;
@@ -5248,6 +6031,7 @@ async function performSearch() {
     const resultsEl = document.getElementById('search-results');
     let searchText = '';
     let embeddingModel = '';
+    let embeddingDimension = null;
 
     // 精确检索没有 seed，请求体不再携带该字段
     let body = { topk, filter: filter || undefined, include_vector: includeVector };
@@ -5275,25 +6059,48 @@ async function performSearch() {
                 collection: state.selectedCollection
             });
             body.vector = emb.vector;
+            embeddingDimension = emb.dimension || null;
         } finally {
             hideLoading();
         }
     }
 
     showLoading('搜索中...');
+    const snippetBtn = document.getElementById('snippet-btn');
+    const exportBtn = document.getElementById('search-export-btn');
+    if (snippetBtn) snippetBtn.disabled = true;
+    if (exportBtn) exportBtn.disabled = true;
     resultsEl.innerHTML = '<div style="text-align:center;padding:40px"><div class="spinner" style="margin:0 auto"></div></div>';
 
     try {
         const data = await apiCall('POST', `/api/collections/${encodeURIComponent(state.selectedCollection)}/query`, body);
         state.searchResults = data.results || [];
         state.searchSampleMeta = data;
+        const searchModel = findEmbeddingModel(embeddingModel);
         state.lastSearchRequest = {
+            collection: data.collection || state.selectedCollection,
             mode,
             topk: data.topk ?? topk,
             filter: data.filter || '',
+            filter_conditions: collectFilterConditions('search'),
+            filter_logic: getFilterBuilder('search').logic,
+            include_vector: includeVector,
             id: body.id || null,
+            doc_id: body.id || null,
             vector: Array.isArray(body.vector) ? body.vector : null,
-            text: mode === 'text' ? searchText : null
+            text: mode === 'text' ? searchText : null,
+            dimension: mode === 'vector' && Array.isArray(body.vector)
+                ? body.vector.length
+                : (embeddingDimension || state.documentDimension),
+            embedding_model: searchModel ? {
+                name: searchModel.name,
+                model: searchModel.model,
+                provider: searchModel.provider,
+                dimension: searchModel.dimension
+            } : null,
+            metric: data.metric || null,
+            score_semantics: data.score_semantics || null,
+            sdk_version: state.sdkVersion || ''
         };
         renderSearchResults();
         addSearchHistory({
@@ -5309,6 +6116,7 @@ async function performSearch() {
             ts: Date.now()
         });
     } catch (e) {
+        state.searchResults = [];
         resultsEl.innerHTML = `<div class="empty-state"><div class="empty-state-icon">⚠</div><div class="empty-state-title">搜索失败</div><div class="empty-state-desc">${escapeHtml(e.message)}</div></div>`;
         showToast('搜索失败: ' + e.message, 'error');
     } finally {
@@ -5319,6 +6127,17 @@ async function performSearch() {
 function renderSearchResults() {
     const resultsEl = document.getElementById('search-results');
     const countEl = document.getElementById('result-count');
+    const snippetBtn = document.getElementById('snippet-btn');
+    const exportBtn = document.getElementById('search-export-btn');
+    const hasResults = state.searchResults.length > 0;
+    if (snippetBtn) {
+        snippetBtn.disabled = !hasResults;
+        snippetBtn.title = hasResults ? '用本次查询参数生成可运行的 Python / cURL 片段' : '暂无搜索结果：先完成一次查询再生成片段';
+    }
+    if (exportBtn) {
+        exportBtn.disabled = !hasResults;
+        exportBtn.title = hasResults ? '导出结果并附带 query.json 查询报告' : '暂无搜索结果：先完成一次查询再导出';
+    }
     const meta = state.searchSampleMeta || {};
     const semantics = scoreSemantics(meta);
 
@@ -5397,6 +6216,11 @@ function renderSearchResults() {
 function renderScoreChart() {
     const canvas = document.getElementById('score-chart');
     if (!canvas) return;
+    if (!chartReady()) {
+        const container = canvas.closest('.chart-container');
+        if (container) container.innerHTML = chartFallbackHtml();
+        return;
+    }
 
     if (state.charts.score) state.charts.score.destroy();
 
@@ -5483,16 +6307,16 @@ function renderVisualize() {
         <div class="card">
             <div class="card-header">
                 <span class="card-title">向量 2D 可视化 — ${escapeHtml(state.selectedCollection)}</span>
-                <div>
+                <div class="viz-toolbar">
                     <label style="font-size:12px;color:var(--text-secondary)">采样数量</label>
-                    <select id="viz-topk" class="form-select" style="width:auto;display:inline-block;margin-left:8px">
+                    <select id="viz-topk" class="form-select" style="width:auto">
                         <option value="100">100</option>
                         <option value="200" selected>200</option>
                         <option value="500">500</option>
                     </select>
-                    <input type="text" class="form-input" id="viz-filter" style="width:220px;display:inline-block;margin-left:8px"
+                    <input type="text" class="form-input" id="viz-filter" style="width:220px"
                            value="${escapeAttr(state.documentsFilter || '')}" placeholder="过滤条件（可选）">
-                    <button class="btn btn-primary btn-sm" style="margin-left:8px" onclick="loadVisualization()">生成可视化</button>
+                    <button class="btn btn-primary btn-sm" onclick="loadVisualization()">生成可视化</button>
                 </div>
             </div>
             <div class="card-body" id="viz-content">
@@ -5574,6 +6398,9 @@ function renderVisualizeEmpty(data) {
 function renderScatterPlot(data) {
     const content = document.getElementById('viz-content');
     const points = data.points || [];
+    state.vizPoints = points;
+    state.vizSelectedIndex = null;
+    state.vizPointListOpen = false;
     const ev = data.explained_variance || [0, 0];
     const dim = data.dimension || '-';
     const total = data.total_docs || 0;
@@ -5611,16 +6438,26 @@ function renderScatterPlot(data) {
             </div>
         </div>
         <div class="card">
-            <div class="card-header"><span class="card-title">PCA 2D 散点图</span></div>
+            <div class="card-header">
+                <span class="card-title">PCA 2D 散点图</span>
+                <label class="view-toggle"><input type="checkbox" id="viz-point-toggle" onchange="toggleVizPointList(this.checked)"> 采样点列表</label>
+            </div>
             <div class="card-body">
                 <div class="chart-container" style="height:500px">
                     <canvas id="scatter-chart"></canvas>
                 </div>
+                <div id="viz-pointbar"></div>
+                <div id="viz-points" style="display:none"></div>
             </div>
         </div>
     `;
 
     const canvas = document.getElementById('scatter-chart');
+    if (!chartReady()) {
+        const container = canvas && canvas.closest('.chart-container');
+        if (container) container.innerHTML = chartFallbackHtml();
+        return;
+    }
     if (state.charts.scatter) state.charts.scatter.destroy();
 
     state.charts.scatter = new Chart(canvas, {
@@ -5638,6 +6475,19 @@ function renderScatterPlot(data) {
         options: {
             responsive: true,
             maintainAspectRatio: false,
+            onClick: (event, elements, chart) => {
+                // 命中最近点且像素距离 ≤ 8px；空白处点击保持当前选择
+                const nearest = chart.getElementsAtEventForMode(
+                    event, 'nearest', { intersect: false }, true);
+                if (!nearest || !nearest.length) return;
+                const hit = nearest[0];
+                const metaPoint = chart.getDatasetMeta(hit.datasetIndex).data[hit.index];
+                if (!metaPoint) return;
+                const pos = metaPoint.getProps(['x', 'y'], true);
+                const distance = Math.hypot(pos.x - event.x, pos.y - event.y);
+                if (distance > 8) return;
+                selectVizPoint(hit.index);
+            },
             plugins: {
                 legend: { display: false },
                 tooltip: {
@@ -5660,6 +6510,136 @@ function renderScatterPlot(data) {
             }
         }
     });
+}
+
+function vizPointSummary(point) {
+    const fields = (point && point.fields) || {};
+    const parts = Object.entries(fields)
+        .slice(0, 3)
+        .map(([key, value]) => `${key} ${String(value)}`);
+    return parts.join(' · ');
+}
+
+function selectedVizPoint() {
+    const index = state.vizSelectedIndex;
+    if (index === null || index === undefined) return null;
+    return (state.vizPoints || [])[index] || null;
+}
+
+function clearVizSelection() {
+    state.vizSelectedIndex = null;
+    const bar = document.getElementById('viz-pointbar');
+    if (bar) bar.innerHTML = '';
+    const chart = state.charts.scatter;
+    if (chart) {
+        const dataset = chart.data.datasets[0];
+        dataset.pointRadius = 4;
+        dataset.backgroundColor = 'rgba(255, 106, 0, 0.6)';
+        chart.update();
+    }
+    renderVizPointTable();
+}
+
+function selectVizPoint(index) {
+    const point = (state.vizPoints || [])[index];
+    if (!point) return;
+    state.vizSelectedIndex = index;
+    const bar = document.getElementById('viz-pointbar');
+    if (bar) {
+        bar.innerHTML = `<div class="viz-pointbar">
+            <span class="tag tag-orange">已选点</span>
+            <span class="vpb-id">${escapeHtml(point.id)}</span>
+            <span class="vpb-fields">${escapeHtml(vizPointSummary(point))}</span>
+            <div class="vpb-actions">
+                <button class="btn btn-secondary btn-sm" onclick="vizViewDoc()">查看文档</button>
+                <button class="btn btn-secondary btn-sm" onclick="vizViewSimilar()">查看相似 TopK</button>
+                <button class="btn btn-secondary btn-sm" onclick="vizCopyId()">复制 ID</button>
+                <button class="btn btn-secondary btn-sm" onclick="vizSnippet()">生成代码片段</button>
+                <button class="vpb-close" title="取消选择" onclick="clearVizSelection()">×</button>
+            </div>
+        </div>`;
+    }
+    const chart = state.charts.scatter;
+    if (chart) {
+        const dataset = chart.data.datasets[0];
+        dataset.pointRadius = (state.vizPoints || []).map((_, i) => i === index ? 7 : 4);
+        dataset.backgroundColor = (state.vizPoints || []).map((_, i) => i === index
+            ? 'rgba(255, 106, 0, 1)' : 'rgba(255, 106, 0, 0.6)');
+        chart.update();
+    }
+    renderVizPointTable();
+}
+
+function toggleVizPointList(checked) {
+    state.vizPointListOpen = !!checked;
+    const container = document.getElementById('viz-points');
+    if (container) container.style.display = checked ? 'block' : 'none';
+    renderVizPointTable();
+}
+
+function renderVizPointTable() {
+    const container = document.getElementById('viz-points');
+    if (!container || !state.vizPointListOpen) return;
+    const points = state.vizPoints || [];
+    container.innerHTML = `<div class="points-table"><div class="table-wrap table-scroll">
+        <table class="data-table">
+            <thead><tr><th>ID</th><th>字段摘要</th><th>操作</th></tr></thead>
+            <tbody>
+                ${points.map((point, index) => `<tr class="${index === state.vizSelectedIndex ? 'is-on' : ''}">
+                    <td><strong>${escapeHtml(point.id)}</strong></td>
+                    <td class="muted" style="font-size:11px">${escapeHtml(vizPointSummary(point))}</td>
+                    <td><div class="row-actions">
+                        <button class="btn btn-secondary btn-sm" onclick="selectVizPoint(${index}); vizViewDoc()">查看文档</button>
+                        <button class="btn btn-secondary btn-sm" onclick="selectVizPoint(${index}); vizViewSimilar()">相似</button>
+                        <button class="btn btn-secondary btn-sm" onclick="vizCopyIdFor(${index})">复制 ID</button>
+                        <button class="btn btn-secondary btn-sm" onclick="vizSnippetFor(${index})">片段</button>
+                    </div></td>
+                </tr>`).join('')}
+            </tbody>
+        </table>
+    </div></div>`;
+}
+
+function vizViewDoc(index) {
+    const point = index === undefined ? selectedVizPoint() : (state.vizPoints || [])[index];
+    if (!point) return;
+    const meta = state.visualizeSampleMeta || {};
+    // 与可视化保持同一 topk / filter / seed，文档页加载的是同一批采样
+    state.documentSampleMeta = Object.assign({}, meta);
+    state.documentsFilter = meta.filter || '';
+    state.pendingDocFocus = point.id;
+    switchTab('documents');
+}
+
+async function vizViewSimilar(index) {
+    const point = index === undefined ? selectedVizPoint() : (state.vizPoints || [])[index];
+    if (!point) return;
+    const vector = await fetchDocVectorById(point.id);
+    if (!vector || !vector.length) return;
+    openSimilarInSearch(point.id, vector);
+}
+
+async function vizCopyIdFor(index) {
+    const point = (state.vizPoints || [])[index];
+    if (!point) return;
+    const ok = await writeClipboardText(String(point.id));
+    if (ok) showToast(`已复制文档 ID：${point.id}`, 'success');
+    else showToast(`复制失败，请手动选择文档 ID：${point.id}`, 'error');
+}
+
+function vizCopyId() {
+    const point = selectedVizPoint();
+    if (point) vizCopyIdFor(state.vizSelectedIndex);
+}
+
+function vizSnippetFor(index) {
+    const point = (state.vizPoints || [])[index];
+    if (point) openSnippetForDocId(point.id);
+}
+
+function vizSnippet() {
+    const point = selectedVizPoint();
+    if (point) openSnippetForDocId(point.id);
 }
 
 // ================================================================

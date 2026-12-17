@@ -4,6 +4,8 @@
 
 阿里云 DashVector 向量数据库可视化管理工具。
 
+> **v1.4.0 用户请手动安装 v1.4.1。** v1.4.0 的检查更新存在超时元组缺陷，可能直接失败。请到 Releases 页面下载 v1.4.1，退出应用、替换安装包后重新打开；已保存的连接、Embedding 配置与本地备份均会保留。从 v1.4.1 起应用内更新恢复可用。
+
 ## 功能
 
 - **连接管理** - API Key + Endpoint 连接 DashVector 集群
@@ -12,9 +14,10 @@
 - **批量导入** - JSONL / CSV 三步式导入（预览 → 校验 → 分批写入），失败行可下载重试
 - **删除备份** - 删除前把完整文档落到本机 `backups/`，恢复前可预检并选择跳过或覆盖已存在文档
 - **向量搜索** - 按向量 / ID / 文本搜索，支持过滤条件与 TopK，相似度图表
-- **向量可视化** - PCA 降维 2D 散点图，显示解释方差比
+- **查询交付** - 复制可运行的 Python / cURL 片段、按集合保存查询预设、导出查询报告（`query.json` + README + 片段）
+- **向量可视化** - PCA 降维 2D 散点图，显示解释方差比，点选可查看文档 / 相似 TopK / 生成片段
 - **管理操作** - 创建 / 删除集合，插入 / 删除文档
-- **设置与更新** - 主题（跟随系统 / 亮色 / 暗色）、检查 GitHub Releases 版本、Windows 原地自动更新
+- **设置与更新** - 主题（跟随系统 / 亮色 / 暗色）、检查 GitHub Releases 版本、Windows 原地自动更新；失败时提供重试、手动下载与脱敏诊断信息。Chart.js 已本地化，无 CDN 环境也能正常显示图表。
 
 ## 批量导入与删除备份
 
@@ -102,11 +105,25 @@ python app.py
 ├── templates/
 │   └── index.html         # 单页前端
 ├── static/components/settings/   # 设置面板与主题引擎
+├── static/components/query/      # 片段 / 报告 / 预设纯函数
+├── static/vendor/                # 本地 Chart.js 4.4.1（不再依赖 CDN）
 ├── tests/                 # pytest 回归测试
 ├── assets/                # 应用图标资源
 ├── requirements.txt       # 依赖清单
 └── .gitignore
 ```
+
+## 三平台验证
+
+CI 在三个平台运行测试套件与打包产物冒烟：
+
+| 平台 | 测试套件 | 打包产物 `--smoke-test` |
+| --- | --- | --- |
+| Ubuntu（GitHub Actions `ubuntu-latest`） | ✅ | —（不提供 Linux 打包） |
+| Windows（GitHub Actions `windows-latest`） | ✅ | ✅ `DashVector-Manager.exe --smoke-test` |
+| macOS（GitHub Actions `macos-latest`） | ✅ | ✅ `DashVector-Manager.app/Contents/MacOS/DashVector-Manager --smoke-test` |
+
+冒烟测试使用临时配置目录与随机端口启动 Flask，检查 `/api/health`、`/` 与本地 `static/vendor/chart.umd.min.js`。
 
 ## 许可证
 

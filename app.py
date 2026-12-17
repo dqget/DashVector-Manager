@@ -105,6 +105,23 @@ try:
 except ImportError:
     from version import APP_VERSION
 
+
+def _read_sdk_version(default='1.0.23'):
+    """从 requirements.txt 读取固定的 DashVector SDK 版本，供代码片段展示。"""
+    try:
+        req_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'requirements.txt')
+        with open(req_path, 'r', encoding='utf-8') as fh:
+            for line in fh:
+                match = re.match(r'\s*dashvector\s*==\s*([0-9A-Za-z._-]+)', line)
+                if match:
+                    return match.group(1)
+    except OSError:
+        pass
+    return default
+
+
+DASHVECTOR_SDK_VERSION = _read_sdk_version()
+
 # 更新源仓库（GitHub Releases），可用环境变量 DVM_GITHUB_REPO 覆盖
 GITHUB_REPO = os.environ.get('DVM_GITHUB_REPO', 'dqget/DashVector-Manager')
 
@@ -127,6 +144,29 @@ UPDATE_DOWNLOAD_TIMEOUT = (UPDATE_CONNECT_TIMEOUT, 180)   # (连接, 读取)：�
 # 最多重试 3 次（首次请求之外），退避 1s/2s/4s，避免无休止重试放大限流。
 UPDATE_RETRY_ATTEMPTS = 3
 UPDATE_RETRY_BACKOFF = (1.0, 2.0, 4.0)
+
+# 更新错误码（/api/check_update 与诊断信息共用）：前端优先按 error_code 分类，
+# 不再从错误文案里用正则猜类型。
+UPDATE_ERROR_RETRYABLE = {
+    'network_error': True,
+    'rate_limited': True,
+    'not_found': False,
+    'upstream_error': True,
+    'invalid_response': True,
+    'invalid_source': False,
+    'readonly_dir': False,
+    'checksum': False,
+    'unknown': False,
+}
+
+
+def update_source_label():
+    """诊断与检查结果里展示的更新源（不含协议与凭据）"""
+    return f'github.com/{GITHUB_REPO}'
+
+
+# 进程内最近一次检查结果，供 /api/diagnostics 读取；重启后为 None
+_last_update_check = None
 
 # 下载地址只允许 HTTPS + 固定主机；重定向逐跳复用同一校验
 # release-assets.githubusercontent.com：GitHub 已把 Release 资产 302 到该主机
@@ -229,6 +269,8 @@ class UpdateState:
     downloaded_bytes = 0   # 已下载字节数（progress=-1 时前端仍可展示体积）
     total_bytes = 0        # 总字节数；0 表示服务端未给出 Content-Length
     error = None
+    error_code = None       # 可选：network_error / rate_limited / checksum / readonly_dir ...
+    retryable = None        # 可选：该错误是否建议重试
     version = None         # 已下载版本号
     sha256 = None          # 已下载安装包的 sha256
     size = 0               # 已下载安装包字节数
@@ -410,6 +452,85 @@ def _describe_update_failure(step, exc, manual_url):
     if _is_transient_update_error(cause):
         return f'{step}失败：网络连接异常或超时（{cause}），{network_hint}'
     return f'{step}失败：{exc}'
+
+
+def _classify_update_error(exc, step='检查更新'):
+    """
+    把更新异常收敛成稳定错误码，供前端/诊断使用。
+    仅返回白名单中的 code，未知异常一律 unknown，避免把内部细节暴露成协议。
+    """
+    cause = exc.cause if isinstance(exc, UpdateRequestError) else exc
+    if isinstance(cause, urllib.error.HTTPError):
+        if cause.code == 403:
+            return 'rate_limited'
+        if cause.code == 404:
+            return 'not_found'
+        if 500 <= cause.code < 600:
+            return 'upstream_error'
+        return 'unknown'
+    if isinstance(cause, (socket.timeout, TimeoutError, ConnectionError)):
+        return 'network_error'
+    if isinstance(cause, urllib.error.URLError):
+        return 'network_error'
+    if isinstance(cause, (json.JSONDecodeError, ET.ParseError)):
+        return 'invalid_response'
+    if isinstance(cause, UpdateError):
+        text = str(cause)
+        if any(token in text for token in ('白名单', '不是 HTTPS', '重定向被拒绝')):
+            return 'invalid_source'
+        if any(token in text for token in ('目录不可写', '磁盘已满', '无法写入')):
+            return 'readonly_dir'
+        if any(token in text for token in ('校验不通过', '校验清单', 'sha256', 'MZ')):
+            return 'checksum'
+        return 'invalid_response'
+    if isinstance(cause, OSError):
+        return 'readonly_dir'
+    return 'unknown'
+
+
+def _update_error_message(code, manual_url, exc=None):
+    """错误码 -> 用户可见文案；所有网络类文案都保留手动下载入口"""
+    suffix = f'手动下载地址：{manual_url}'
+    if code == 'network_error':
+        return f'检查更新失败：网络连接异常或超时。请检查网络或代理后重试，也可手动下载。{suffix}'
+    if code == 'rate_limited':
+        return f'检查更新失败：GitHub 请求过于频繁（403 限流）。请稍后重试，也可手动下载。{suffix}'
+    if code == 'not_found':
+        return f'检查更新失败：更新地址不存在（HTTP 404）。请手动下载最新版。{suffix}'
+    if code == 'upstream_error':
+        cause = exc.cause if isinstance(exc, UpdateRequestError) else exc
+        status = getattr(cause, 'code', '5xx')
+        return f'检查更新失败：GitHub 服务暂时不可用（HTTP {status}）。请稍后重试，也可手动下载。{suffix}'
+    if code == 'invalid_source':
+        return f'检查更新失败：更新源配置异常。请检查配置或手动下载。{suffix}'
+    if code == 'invalid_response':
+        return f'检查更新失败：更新源返回内容无法解析。请稍后重试，也可手动下载。{suffix}'
+    detail = str(exc) if exc is not None else '未知错误'
+    return f'检查更新失败：{detail}。请稍后重试，也可手动下载。{suffix}'
+
+
+def _update_http_status(exc):
+    """诊断信息里的 HTTP 状态：仅 HTTPError 有值"""
+    cause = exc.cause if isinstance(exc, UpdateRequestError) else exc
+    return getattr(cause, 'code', None) if isinstance(cause, urllib.error.HTTPError) else None
+
+
+def _record_update_check(ok, error_code=None, message=None, http_status=None):
+    """记录进程内最近一次检查结果（读写都经 _update_lock）"""
+    global _last_update_check
+    with _update_lock:
+        _last_update_check = {
+            'at': _now_iso(),
+            'ok': bool(ok),
+            'error_code': error_code,
+            'message': message,
+            'http_status': http_status,
+        }
+
+
+def get_last_update_check():
+    with _update_lock:
+        return dict(_last_update_check) if _last_update_check else None
 
 
 def fetch_latest_release():
@@ -650,8 +771,13 @@ def _download_update_worker():
         _remove_file(dest)
         message = _describe_update_failure(
             step, exc, _update_manual_download_url(release))
+        code = _classify_update_error(exc, step)
         update_logger.error('自动更新中止 - %s（安装包地址：%s）', message, download_url or '无')
-        _set_update_state(status='error', error=message)
+        _set_update_state(
+            status='error', error=message,
+            error_code=code,
+            retryable=UPDATE_ERROR_RETRYABLE.get(code),
+        )
 
 
 def _verify_update_file(path, expect_sha256, expect_size):
@@ -2462,8 +2588,231 @@ def normalize_export_doc(doc, include_vector=False):
     return row
 
 
+EXPORT_QUERY_REPORT_VERSION = 1
+EXPORT_SNIPPET_MAX_BYTES = 32 * 1024
+EXPORT_QUERY_FILTER_MAX = 4096
+EXPORT_QUERY_CONDITIONS_MAX = 20
+EXPORT_QUERY_VECTOR_MAX = 4096
+
+
+def _normalize_export_query(query):
+    """
+    校验并收敛导出请求里的 query 上下文。
+    失败抛 ValueError（带字段名），由路由转成 400；成功返回可直接写入 query.json 的字典。
+    """
+    if not isinstance(query, dict):
+        raise ValueError('query 必须是对象')
+    mode = query.get('mode')
+    if mode not in ('vector', 'id', 'text'):
+        raise ValueError('query.mode 必须是 vector / id / text')
+    raw_input = query.get('input')
+    if not isinstance(raw_input, dict):
+        raise ValueError('query.input 必须是对象')
+
+    vector = raw_input.get('vector')
+    doc_id = raw_input.get('doc_id')
+    text = raw_input.get('text')
+    present = []
+    if vector not in (None, '') and not (isinstance(vector, list) and not vector):
+        present.append('vector')
+    if doc_id not in (None, ''):
+        present.append('doc_id')
+    if text not in (None, ''):
+        present.append('text')
+    if len(present) != 1:
+        raise ValueError('query.input 必须且只能包含 vector / doc_id / text 之一')
+    expected = {'vector': 'vector', 'id': 'doc_id', 'text': 'text'}[mode]
+    if present[0] != expected:
+        raise ValueError(f'query.input 与 mode={mode} 不匹配，期望 {expected}')
+
+    normalized_vector = None
+    if present[0] == 'vector':
+        if not isinstance(vector, list) or not vector:
+            raise ValueError('query.input.vector 必须是非空数组')
+        if len(vector) > EXPORT_QUERY_VECTOR_MAX:
+            raise ValueError(f'query.input.vector 超过 {EXPORT_QUERY_VECTOR_MAX} 维')
+        normalized_vector = []
+        for index, value in enumerate(vector):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f'query.input.vector[{index}] 必须是数字')
+            if not math.isfinite(float(value)):
+                raise ValueError(f'query.input.vector[{index}] 必须是有限数值')
+            normalized_vector.append(value)
+
+    topk = query.get('topk')
+    try:
+        topk = int(topk)
+    except (TypeError, ValueError):
+        raise ValueError('query.topk 必须是 1–1000 的整数')
+    if topk < 1 or topk > 1000:
+        raise ValueError('query.topk 必须是 1–1000 的整数')
+
+    filter_value = query.get('filter')
+    if filter_value is not None and not isinstance(filter_value, str):
+        raise ValueError('query.filter 必须是字符串')
+    if isinstance(filter_value, str) and len(filter_value) > EXPORT_QUERY_FILTER_MAX:
+        raise ValueError(f'query.filter 超过 {EXPORT_QUERY_FILTER_MAX} 字符')
+
+    conditions = query.get('filter_conditions')
+    if conditions is None:
+        conditions = []
+    if not isinstance(conditions, list):
+        raise ValueError('query.filter_conditions 必须是数组')
+    if len(conditions) > EXPORT_QUERY_CONDITIONS_MAX:
+        raise ValueError(f'query.filter_conditions 最多 {EXPORT_QUERY_CONDITIONS_MAX} 条')
+    normalized_conditions = []
+    for index, condition in enumerate(conditions):
+        if not isinstance(condition, dict):
+            raise ValueError(f'query.filter_conditions[{index}] 必须是对象')
+        normalized_conditions.append(condition)
+
+    embedding = query.get('embedding')
+    if embedding is None:
+        embedding = {}
+    if not isinstance(embedding, dict):
+        raise ValueError('query.embedding 必须是对象')
+
+    metric = query.get('metric')
+    if metric is not None and not isinstance(metric, str):
+        raise ValueError('query.metric 必须是字符串')
+    metric = (metric or 'unknown').strip() or 'unknown'
+    semantics = query.get('score_semantics')
+    if not isinstance(semantics, dict):
+        semantics = describe_metric_semantics(metric)
+
+    dimension = raw_input.get('vector_dimension')
+    try:
+        dimension = int(dimension) if dimension is not None else None
+    except (TypeError, ValueError):
+        dimension = None
+    if dimension is None and normalized_vector is not None:
+        dimension = len(normalized_vector)
+    if dimension is None:
+        dimension = embedding.get('dimension')
+        try:
+            dimension = int(dimension) if dimension is not None else None
+        except (TypeError, ValueError):
+            dimension = None
+
+    include_vector = bool(query.get('include_vector', False))
+    normalized = {
+        'mode': mode,
+        'input': {
+            'text': text if present[0] == 'text' else None,
+            'doc_id': doc_id if present[0] == 'doc_id' else None,
+            'vector': normalized_vector,
+            'vector_dimension': dimension,
+        },
+        'filter': filter_value or None,
+        'filter_conditions': normalized_conditions,
+        'filter_logic': (query.get('filter_logic') or 'and'),
+        'topk': topk,
+        'include_vector': include_vector,
+        'embedding': {
+            'name': embedding.get('name'),
+            'provider': embedding.get('provider'),
+            'model': embedding.get('model'),
+            'dimension': dimension,
+        },
+        'metric': metric,
+        'score_semantics': semantics,
+        'method': 'exact_query',
+        'sampled': False,
+        'seed': None,
+    }
+    return normalized
+
+
+def _validate_export_snippet(snippet):
+    """片段只校验类型与大小：超限丢弃并记录 warning，不影响报告生成"""
+    warnings = []
+    clean = {}
+    if snippet is None:
+        return clean, warnings
+    if not isinstance(snippet, dict):
+        return clean, ['snippet 不是对象，已忽略']
+    for key, filename in (('python', 'snippet.py'), ('curl', 'snippet.sh')):
+        value = snippet.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            warnings.append(f'{filename} 内容不是字符串，已丢弃')
+            continue
+        if len(value.encode('utf-8')) > EXPORT_SNIPPET_MAX_BYTES:
+            warnings.append(f'{filename} 超过 32KB，已丢弃')
+            continue
+        clean[key] = value
+    return clean, warnings
+
+
+def _build_export_readme(collection_name, query, result_count, files, app_version):
+    """生成人类可读的查询报告说明（不含凭据/路径）"""
+    mode_labels = {'vector': '向量', 'id': '文档 ID', 'text': '文本'}
+    input_info = query['input']
+    if query['mode'] == 'text':
+        input_summary = f"文本「{input_info.get('text') or ''}」"
+    elif query['mode'] == 'id':
+        input_summary = f"文档 ID `{input_info.get('doc_id') or ''}`"
+    else:
+        input_summary = f"查询向量（{input_info.get('vector_dimension') or '未知'} 维）"
+    semantics = query.get('score_semantics') or {}
+    higher = semantics.get('higher_is_better')
+    higher_text = '越高越好' if higher is True else ('越低越好' if higher is False else '未定义')
+    percent_text = '0~1' if semantics.get('percent_0_1') else '原始数值'
+    filter_text = query.get('filter') or '无'
+    lines = [
+        f'# 查询报告 · {collection_name}',
+        '',
+        f'- 生成时间：{datetime.now().astimezone().isoformat(timespec="seconds")}',
+        f'- 应用版本：DashVector-Manager v{app_version}',
+        '',
+        '## 集合与查询',
+        '',
+        f'- 集合：`{collection_name}`',
+        f'- 查询模式：{mode_labels.get(query["mode"], query["mode"])}',
+        f'- 输入摘要：{input_summary}',
+        f'- Filter：`{filter_text}`',
+        f'- TopK：{query.get("topk")}',
+        f'- include_vector：{str(bool(query.get("include_vector"))).lower()}',
+    ]
+    embedding = query.get('embedding') or {}
+    if embedding.get('model'):
+        provider = f' · {embedding.get("provider")}' if embedding.get('provider') else ''
+        lines.append(
+            f'- Embedding：{embedding.get("name") or embedding.get("model")}'
+            f'（{embedding.get("model")}{provider}，{embedding.get("dimension") or "未知"} 维）')
+    lines.extend([
+        '',
+        '## 分数语义',
+        '',
+        f'- metric：`{query.get("metric")}`',
+        f'- 语义：{semantics.get("label") or "未知度量"} · {higher_text} · {percent_text}',
+        '',
+        '## 结果',
+        '',
+        f'- 共 {result_count} 条结果。',
+        '- `docs.jsonl` 保存字段与可选向量；`query.json` 保存完整查询上下文与结果 ID / 分数。',
+        '',
+        '## 如何复现',
+        '',
+        '- 安装 `dashvector==%s`（文本模式还需 `openai`）。' % DASHVECTOR_SDK_VERSION,
+        '- 在本地填入 API Key / Endpoint 后运行 `snippet.py` 或 `snippet.sh`。',
+        '- 片段中的占位符均为大写，不含真实凭据。',
+        '',
+        '## 文件',
+        '',
+    ])
+    lines.extend(f'- `{name}`' for name in files)
+    lines.extend([
+        '',
+        '> 安全提示：报告包含查询文本与过滤条件，请勿公开分享。',
+    ])
+    return '\n'.join(lines) + '\n'
+
+
 def build_export_bundle(docs, meta, include_vector=False, fmt='jsonl',
-                        collection_name=None, exported_at=None):
+                        collection_name=None, exported_at=None,
+                        query=None, snippet=None):
     """
     把当前视图的数据打包成 zip 字节流。
 
@@ -2520,10 +2869,55 @@ def build_export_bundle(docs, meta, include_vector=False, fmt='jsonl',
         json.dumps(row, ensure_ascii=False) + '\n' for row in rows
     ).encode('utf-8')
 
+    query_report = None
+    readme_text = None
+    clean_snippet = {}
+    report_files = []
+    if query is not None:
+        normalized_query = _normalize_export_query(query)
+        clean_snippet, snippet_warnings = _validate_export_snippet(snippet)
+        report_files = ['docs.jsonl', 'meta.json', 'query.json', 'README.md']
+        if 'python' in clean_snippet:
+            report_files.append('snippet.py')
+        if 'curl' in clean_snippet:
+            report_files.append('snippet.sh')
+        query_report = {
+            'report_version': EXPORT_QUERY_REPORT_VERSION,
+            'generated_at': manifest['exported_at'],
+            'app_version': APP_VERSION,
+            'collection': collection_name or meta.get('collection'),
+            'query': normalized_query,
+            'result': {
+                'count': len(rows),
+                'items': [
+                    {'id': row.get('id'), 'score': row.get('score')}
+                    for row in rows[:1000]
+                ],
+                'include_vector': bool(include_vector),
+            },
+            'files': report_files,
+            'warnings': snippet_warnings,
+        }
+        readme_text = _build_export_readme(
+            collection_name or meta.get('collection') or '',
+            normalized_query,
+            len(rows),
+            report_files,
+            APP_VERSION,
+        )
+
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
         archive.writestr('docs.jsonl', payload)
         archive.writestr('meta.json', json.dumps(manifest, ensure_ascii=False, indent=2))
+        if query_report is not None:
+            archive.writestr('query.json', json.dumps(
+                query_report, ensure_ascii=False, indent=2))
+            archive.writestr('README.md', readme_text)
+            if 'python' in clean_snippet:
+                archive.writestr('snippet.py', clean_snippet['python'])
+            if 'curl' in clean_snippet:
+                archive.writestr('snippet.sh', clean_snippet['curl'])
     buffer.seek(0)
 
     safe_name = re.sub(r'[^A-Za-z0-9._-]', '_', str(manifest['collection'] or 'collection'))
@@ -5228,6 +5622,8 @@ def export_docs(name):
             include_vector=include_vector,
             fmt=fmt,
             collection_name=name,
+            query=data.get('query'),
+            snippet=data.get('snippet'),
         )
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
@@ -5471,39 +5867,54 @@ def generate_random_vector(dimension):
 
 @app.route('/api/version')
 def get_version():
-    """返回当前应用版本号"""
-    return jsonify({'version': APP_VERSION})
+    """返回当前应用版本号与代码片段使用的 DashVector SDK 版本"""
+    return jsonify({'version': APP_VERSION, 'sdk_version': DASHVECTOR_SDK_VERSION})
 
 
 @app.route('/api/check_update')
 def check_update():
     """
     检查 GitHub Releases 上的最新正式版。
-    拉取最新 Release 的 tag 与发布说明，与本地 APP_VERSION 比较，
-    由前端右下角浮窗展示（发现新版本 / 已是最新 / 需手动下载）。
-    can_auto_update 标识当前环境是否支持自动替换安装包（Windows 打包模式），
-    auto_update_reason 给出不可自动更新的具体原因，asset_size 为安装包字节数。
+    成功时在原有字段上补充 update_source / manual_download_url / checked_at；
+    失败时返回结构化错误码，前端据此区分网络、限流、404、上游 5xx 等。
     """
+    checked_at = _now_iso()
     if not GITHUB_REPO or '/' not in GITHUB_REPO:
-        return jsonify({'error': '未配置更新源仓库（GITHUB_REPO）'}), 500
+        manual_url = _update_manual_download_url()
+        message = _update_error_message('invalid_source', manual_url)
+        _record_update_check(False, 'invalid_source', message, None)
+        return jsonify({
+            'error': message,
+            'error_code': 'invalid_source',
+            'retryable': False,
+            'current_version': APP_VERSION,
+            'update_source': update_source_label(),
+            'manual_download_url': manual_url,
+            'checked_at': checked_at,
+        }), 500
 
     try:
         data = fetch_latest_release()
         latest_version = _normalize_tag(data.get('tag_name') or '').lstrip('vV')
     except Exception as e:
+        code = _classify_update_error(e)
         manual_url = _update_manual_download_url()
-        if isinstance(e, urllib.error.HTTPError) and e.code == 403:
-            detail = (f'GitHub 返回 403（请求过于频繁，已触发限流），请稍后重试；'
-                      f'也可手动访问：{manual_url}')
-        elif _is_transient_update_error(e):
-            detail = (f'网络连接异常或超时（{e}），请检查网络或代理后重试；'
-                      f'也可手动访问：{manual_url}')
-        else:
-            detail = f'无法访问更新源：{e}'
-        update_logger.error('检查更新失败：%s', e)
-        return jsonify({'error': f'检查更新失败，{detail}'}), 502
+        message = _update_error_message(code, manual_url, e)
+        http_status = _update_http_status(e)
+        update_logger.error('检查更新失败（%s）：%s', code, e)
+        _record_update_check(False, code, str(e), http_status)
+        return jsonify({
+            'error': message,
+            'error_code': code,
+            'retryable': bool(UPDATE_ERROR_RETRYABLE.get(code)),
+            'current_version': APP_VERSION,
+            'update_source': update_source_label(),
+            'manual_download_url': manual_url,
+            'checked_at': checked_at,
+        }), 502
 
     can_auto = can_auto_update()
+    _record_update_check(True, None, None, None)
     return jsonify({
         'current_version': APP_VERSION,
         'latest_version': latest_version,
@@ -5518,6 +5929,38 @@ def check_update():
                                else (auto_update_block_reason() or 'unsupported_platform')),
         # 安装包字节数（atom 回退或缺少资产时为 0，前端据此展示体积提示）
         'asset_size': _release_asset_size(data),
+        'update_source': update_source_label(),
+        'manual_download_url': _update_manual_download_url(data),
+        'checked_at': checked_at,
+    })
+
+
+@app.route('/api/diagnostics')
+def diagnostics():
+    """
+    只读诊断信息（脱敏白名单）：用于反馈更新问题。
+    不返回 API Key、Endpoint、连接名、集合名、配置目录路径、文档内容、请求头或 Cookie。
+    """
+    last_check = get_last_update_check()
+    source = describe_config_dir()[1]
+    can_auto = can_auto_update()
+    return jsonify({
+        'app_version': APP_VERSION,
+        'platform': {
+            'system': platform.system(),
+            'release': platform.release(),
+            'machine': platform.machine(),
+        },
+        'frozen': bool(getattr(sys, 'frozen', False)),
+        'update': {
+            'source': update_source_label(),
+            'can_auto_update': can_auto,
+            'auto_update_reason': None if can_auto else (
+                auto_update_block_reason() or 'unsupported_platform'),
+            'last_check': last_check,
+        },
+        'config': {'source': source},
+        'server': {'port': 8899},
     })
 
 
@@ -5535,6 +5978,8 @@ def download_update():
         UpdateState.downloaded_bytes = 0
         UpdateState.total_bytes = 0
         UpdateState.error = None
+        UpdateState.error_code = None
+        UpdateState.retryable = None
         UpdateState.version = None
         UpdateState.sha256 = None
         UpdateState.size = 0
@@ -5551,6 +5996,8 @@ def download_progress():
         'downloaded_bytes': UpdateState.downloaded_bytes,
         'total_bytes': UpdateState.total_bytes,
         'error': UpdateState.error,
+        'error_code': UpdateState.error_code,
+        'retryable': UpdateState.retryable,
     })
 
 
@@ -5584,8 +6031,9 @@ def apply_update():
         _verify_update_file(new_exe, expect_sha256, expect_size)
     except UpdateError as e:
         _remove_file(new_exe)
-        _set_update_state(status='error', error=str(e))
-        return jsonify({'error': str(e)}), 400
+        _set_update_state(status='error', error=str(e),
+                          error_code='checksum', retryable=False)
+        return jsonify({'error': str(e), 'error_code': 'checksum'}), 400
 
     try:
         _remove_file(old_exe)
@@ -5607,8 +6055,9 @@ def apply_update():
                 f'第 2 步重命名失败（{new_exe} -> {exe}），已回滚到旧版本：{exc}') from exc
     except UpdateError as exc:
         update_logger.error('替换安装包失败：%s', exc)
-        _set_update_state(status='error', error=str(exc))
-        return jsonify({'error': f'替换安装包失败：{exc}'}), 500
+        _set_update_state(status='error', error=str(exc),
+                          error_code='readonly_dir', retryable=False)
+        return jsonify({'error': f'替换安装包失败：{exc}', 'error_code': 'readonly_dir'}), 500
 
     _schedule_restart(exe)
     return jsonify({'ok': True, 'version': target_version})
@@ -5683,7 +6132,61 @@ def wait_for_server(url, timeout=15):
     return False
 
 
+def run_smoke_test():
+    """
+    打包产物冒烟：不创建窗口、不调用 webview.start()，
+    用临时配置目录与随机端口起 Flask，依次检查健康接口、首页与本地 Chart.js。
+    """
+    global CONFIG_DIR_OVERRIDE
+    from werkzeug.serving import make_server
+
+    checks = []
+    server = None
+    temp_dir = tempfile.mkdtemp(prefix='dvm-smoke-')
+    CONFIG_DIR_OVERRIDE = temp_dir
+    try:
+        init_config_storage()
+        server = make_server('127.0.0.1', 0, app)
+        port = server.server_port
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def fetch(path):
+            with urllib.request.urlopen(
+                    f'http://127.0.0.1:{port}{path}', timeout=10) as resp:
+                return resp.status, resp.read()
+
+        status, body = fetch('/api/health')
+        health = json.loads(body.decode('utf-8'))
+        checks.append({'name': '/api/health', 'status': status, 'ok': status == 200 and health.get('status') == 'ok'})
+        status, _ = fetch('/')
+        checks.append({'name': '/', 'status': status, 'ok': status == 200})
+        status, body = fetch('/static/vendor/chart.umd.min.js')
+        checks.append({
+            'name': '/static/vendor/chart.umd.min.js',
+            'status': status,
+            'ok': status == 200 and b'Chart' in body,
+        })
+        if all(item['ok'] for item in checks):
+            print(json.dumps({'ok': True, 'port': port, 'checks': checks}, ensure_ascii=False))
+            return 0
+        print(json.dumps({'ok': False, 'port': port, 'checks': checks}, ensure_ascii=False))
+        return 1
+    except Exception as exc:  # noqa: BLE001 - 冒烟失败必须退出非零
+        print(json.dumps({'ok': False, 'error': str(exc), 'checks': checks}, ensure_ascii=False))
+        return 1
+    finally:
+        if server is not None:
+            try:
+                server.shutdown()
+            except Exception:
+                pass
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 if __name__ == '__main__':
+    if '--smoke-test' in sys.argv:
+        sys.exit(run_smoke_test())
+
     import threading
     import webview
 

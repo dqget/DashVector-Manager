@@ -7,7 +7,13 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -63,6 +69,15 @@ jobs:
           --icon "${{ matrix.icon }}"
           --add-data "templates${{ matrix.sep }}templates"
           --add-data "static${{ matrix.sep }}static"
+
+      # 打包产物冒烟：随机端口启动 Flask，检查 /api/health、首页与本地 Chart.js（不创建窗口）
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        run: dist\DashVector-Manager.exe --smoke-test
+
+      - name: Smoke test (macOS)
+        if: runner.os == 'macOS'
+        run: dist/DashVector-Manager.app/Contents/MacOS/DashVector-Manager --smoke-test
 
       # macOS 的 --windowed 会同时产出 .app 目录和裸可执行文件；
       # 目录无法直接作为 Release 附件，这里压成 zip 并清理多余产物

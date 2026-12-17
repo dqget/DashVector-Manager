@@ -176,3 +176,41 @@ def test_download_state_wins_over_check_result():
 
 def test_idle_without_any_input():
     assert derive()['phase'] == 'idle'
+
+
+# ============================================================
+#  error_code 优先，缺失时回退既有正则
+# ============================================================
+
+def test_check_error_code_wins_over_misleading_text():
+    state = derive(check={
+        'error': '连接超时（文案里故意出现 timeout）',
+        'error_code': 'rate_limited',
+        'retryable': True,
+    })
+    assert state['phase'] == 'error'
+    assert state['errorKind'] == 'rate_limit'
+    assert state['errorCode'] == 'rate_limited'
+
+
+def test_progress_error_code_wins_over_regex():
+    state = derive(check=check(), progress=progress(
+        status='error', error='网络连接异常或超时', error_code='readonly_dir'))
+    assert state['phase'] == 'error'
+    assert state['errorKind'] == 'readonly'
+    assert state['errorCode'] == 'readonly_dir'
+
+
+def test_unknown_error_code_falls_back_to_regex():
+    state = derive(check={
+        'error': 'GitHub 返回 403（请求过于频繁，已触发限流）',
+        'error_code': 'something_new',
+    })
+    assert state['errorKind'] == 'rate_limit'
+
+
+def test_not_found_and_upstream_codes_are_distinct():
+    not_found = derive(check={'error': '404', 'error_code': 'not_found'})
+    upstream = derive(check={'error': '500', 'error_code': 'upstream_error'})
+    assert not_found['errorKind'] == 'not_found'
+    assert upstream['errorKind'] == 'upstream'
