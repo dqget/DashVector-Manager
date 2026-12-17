@@ -4,6 +4,7 @@
 import json
 import sys
 import urllib.error
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -51,7 +52,8 @@ def assert_failure(resp, code, retryable):
     assert data['current_version'] == app_module.APP_VERSION
     assert data['update_source'] == 'github.com/dqget/DashVector-Manager'
     assert data['manual_download_url'].startswith(REPO_URL)
-    assert data['checked_at'].endswith('+08:00') or data['checked_at'].endswith('Z')
+    checked = datetime.fromisoformat(data['checked_at'])
+    assert checked.tzinfo is not None
     assert 'error' in data and data['error']
 
 
