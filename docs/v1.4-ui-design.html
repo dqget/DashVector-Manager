@@ -1,0 +1,1781 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>v1.4 配置与备份可见 · 页面设计稿</title>
+<style>
+/* ============================================================
+   v1.4 UI 设计稿（单文件）
+   - 产品区域：完全复用 templates/index.html 的 :root 变量、
+     .btn/.data-table/.card/.tag/.sample-notice 与 dvm-* 设置组件样式
+   - 文档外壳：只使用同一套灰阶与主色，不引入新色板
+   基线：main @ f201e73
+   ============================================================ */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+    --primary: #FF6A00;
+    --primary-hover: #e55f00;
+    --primary-light: #fff3e8;
+    --secondary: #1677ff;
+    --secondary-light: #e6f0ff;
+    --bg: #f5f7fa;
+    --card-bg: #ffffff;
+    --text: #1a1a2e;
+    --text-secondary: #6b7280;
+    --text-muted: #9ca3af;
+    --border: #e5e7eb;
+    --border-light: #f0f0f0;
+    --success: #16a34a;
+    --success-light: #dcfce7;
+    --warning: #d97706;
+    --warning-light: #fef3c7;
+    --error: #dc2626;
+    --error-light: #fee2e2;
+    --radius: 8px;
+    --radius-sm: 6px;
+    --shadow-sm: 0 1px 2px rgba(0,0,0,0.05);
+    --shadow: 0 2px 8px rgba(0,0,0,0.08);
+    --shadow-lg: 0 8px 24px rgba(0,0,0,0.12);
+    --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    --mono: 'SF Mono', 'Fira Code', 'Consolas', 'Courier New', monospace;
+}
+
+body {
+    font-family: var(--font); background: var(--bg); color: var(--text);
+    font-size: 14px; line-height: 1.6; -webkit-font-smoothing: antialiased;
+}
+code, .mono { font-family: var(--mono); }
+
+/* ---------------- 文档外壳 ---------------- */
+.doc-top {
+    position: sticky; top: 0; z-index: 100;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 12px 32px; background: var(--card-bg); border-bottom: 1px solid var(--border);
+}
+.doc-top .brand { display: flex; align-items: center; gap: 10px; }
+.doc-top .brand-dot { width: 10px; height: 10px; border-radius: 3px; background: var(--primary); flex: none; }
+.doc-top h1 { font-size: 14px; font-weight: 600; }
+.doc-top .meta { font-size: 12px; color: var(--text-muted); display: flex; gap: 14px; flex-wrap: wrap; }
+.doc-top .meta b { color: var(--text-secondary); font-weight: 600; }
+.wrap { max-width: 1360px; margin: 0 auto; padding: 28px 32px 96px; }
+
+.hero { padding: 4px 2px 6px; }
+.hero h2 { font-size: 26px; line-height: 1.3; letter-spacing: -0.4px; }
+.hero p { margin-top: 8px; max-width: 900px; font-size: 13.5px; color: var(--text-secondary); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px; border-radius: 999px; font-size: 11.5px;
+    background: var(--card-bg); border: 1px solid var(--border); color: var(--text-secondary);
+}
+.chip b { color: var(--text); font-weight: 600; }
+.chip.accent { background: var(--primary-light); border-color: transparent; color: var(--primary); }
+
+.sec {
+    background: var(--card-bg); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 26px 30px 30px; margin-top: 18px;
+}
+.sec-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 6px; }
+.sec-no {
+    flex: none; width: 26px; height: 26px; border-radius: var(--radius-sm);
+    display: flex; align-items: center; justify-content: center;
+    background: var(--primary-light); color: var(--primary);
+    font-size: 12px; font-weight: 700; margin-top: 2px;
+}
+.sec-head h3 { font-size: 17px; line-height: 1.4; }
+.sec-head p { font-size: 12.5px; color: var(--text-secondary); margin-top: 3px; max-width: 980px; }
+h4.sub {
+    font-size: 13px; font-weight: 600; margin: 26px 0 10px;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+h4.sub .tag { font-weight: 500; }
+.note {
+    display: flex; gap: 8px; padding: 10px 12px; border-radius: var(--radius-sm);
+    font-size: 12px; line-height: 1.7; background: var(--bg);
+    border: 1px solid var(--border-light); color: var(--text-secondary);
+}
+.note.warn { background: var(--warning-light); border-color: var(--warning); color: var(--warning); }
+.note.info { background: var(--secondary-light); border-color: var(--secondary); color: var(--secondary); }
+.note b { font-weight: 600; }
+.spec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.spec-grid.three { grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 1180px) { .spec-grid, .spec-grid.three { grid-template-columns: 1fr; } }
+.box { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 14px 16px; background: var(--card-bg); }
+.box h5 { font-size: 12.5px; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; }
+.box ul { list-style: none; font-size: 12px; color: var(--text-secondary); line-height: 1.8; }
+.box ul li::before { content: "·"; color: var(--primary); font-weight: 700; margin-right: 6px; }
+.box kbd {
+    font-family: var(--mono); font-size: 11px; padding: 0 4px;
+    border: 1px solid var(--border); border-radius: 3px; background: var(--bg); color: var(--text);
+}
+
+/* ---------------- 产品基础样式（摘自 index.html，供原型复用） ---------------- */
+.card { background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow-sm); border: 1px solid var(--border); margin-bottom: 16px; }
+.card-header { padding: 16px 20px; border-bottom: 1px solid var(--border-light); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.card-title { font-size: 15px; font-weight: 600; }
+.card-body { padding: 20px; }
+.btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 8px 16px; border-radius: var(--radius-sm); font-size: 13px; font-weight: 500;
+    cursor: pointer; border: 1px solid transparent; transition: all .15s; font-family: inherit;
+    white-space: nowrap;
+}
+.btn-primary { background: var(--primary); color: #fff; }
+.btn-primary:hover { background: var(--primary-hover); }
+.btn-secondary { background: var(--card-bg); color: var(--text); border-color: var(--border); }
+.btn-secondary:hover { border-color: var(--primary); color: var(--primary); }
+.btn-danger { background: var(--error); color: #fff; }
+.btn-danger:hover { opacity: .9; }
+.btn-ghost { background: transparent; color: var(--text-secondary); }
+.btn-sm { padding: 4px 10px; font-size: 12px; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.form-hint { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+.data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.data-table th {
+    text-align: left; padding: 10px 12px; background: var(--bg); font-weight: 600;
+    color: var(--text-secondary); border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+.data-table td { padding: 10px 12px; border-bottom: 1px solid var(--border-light); vertical-align: top; }
+.data-table tr:hover td { background: #fafbfc; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+.tag { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 500; }
+.tag-blue { background: var(--secondary-light); color: var(--secondary); }
+.tag-green { background: var(--success-light); color: var(--success); }
+.tag-orange { background: var(--primary-light); color: var(--primary); }
+.tag-gray { background: var(--border-light); color: var(--text-muted); }
+.tag-red { background: var(--error-light); color: var(--error); }
+.sample-notice {
+    display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px;
+    border: 1px solid var(--warning); border-radius: var(--radius);
+    background: var(--warning-light); color: var(--warning); font-size: 12px; line-height: 1.6;
+}
+.empty-state { text-align: center; padding: 40px 24px; }
+.empty-state-icon { font-size: 36px; margin-bottom: 12px; }
+.empty-state-title { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+.empty-state-desc { font-size: 12.5px; color: var(--text-muted); }
+
+/* ---------------- 舞台（按真实宽度渲染，再等比缩放） ---------------- */
+.stage-toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 12px 14px; margin-top: 14px;
+    border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg);
+}
+.stage-toolbar .label { font-size: 12px; color: var(--text-muted); }
+.stage-toolbar .ctl { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; background: var(--card-bg); }
+.seg button {
+    border: none; background: none; font-family: inherit; cursor: pointer;
+    padding: 5px 12px; font-size: 12px; color: var(--text-secondary);
+}
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button.active { background: var(--primary-light); color: var(--primary); font-weight: 600; }
+.stage-fit { margin-top: 14px; overflow: hidden; }
+.stage {
+    position: relative; background: var(--card-bg); border: 1px solid var(--border);
+    border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden;
+    transform-origin: top left; height: 680px; color: var(--text);
+}
+.stage-readout {
+    display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px;
+    font-size: 11.5px; color: var(--text-muted); font-family: var(--mono);
+}
+.stage-readout b { color: var(--text-secondary); font-weight: 600; }
+
+/* 暗色预览：仅作用于舞台，色板与 settings.css 一致 */
+.stage[data-theme="dark"] {
+    --primary: #ff7a1a; --primary-hover: #ff8c38; --primary-light: #33200f;
+    --secondary: #4096ff; --secondary-light: #12233c;
+    --bg: #111318; --card-bg: #1a1d23; --text: #e8eaee; --text-secondary: #a3adb9;
+    --text-muted: #6e7883; --border: #2d323b; --border-light: #232830;
+    --success: #4ade80; --success-light: #16301f;
+    --warning: #fbbf24; --warning-light: #322810;
+    --error: #f87171; --error-light: #381c1c;
+    --shadow-sm: 0 1px 2px rgba(0,0,0,.4); --shadow: 0 2px 8px rgba(0,0,0,.45);
+    --shadow-lg: 0 8px 24px rgba(0,0,0,.55);
+    background: var(--bg);
+}
+.stage[data-theme="dark"] .data-table tr:hover td { background: #22262e; }
+
+/* ---------------- 应用外壳（真实尺寸） ---------------- */
+.app-shell { height: 100%; display: flex; flex-direction: column; background: var(--bg); }
+.app-header {
+    height: 56px; flex: none; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 24px 0 16px; background: var(--card-bg); border-bottom: 1px solid var(--border);
+}
+.app-tabs { display: flex; align-self: stretch; flex-shrink: 0; }
+.app-tab {
+    display: inline-flex; align-items: center; padding: 0 20px; font-size: 14px; font-weight: 500;
+    color: var(--text-secondary); border-bottom: 2px solid transparent; white-space: nowrap;
+}
+.app-tab.active { color: var(--primary); border-bottom-color: var(--primary); }
+.app-header-right { display: flex; align-items: center; gap: 16px; }
+.conn-badge { display: flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 20px; font-size: 13px; font-weight: 500; background: var(--success-light); color: var(--success); }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.ver-badge { padding: 4px 12px; border-radius: 20px; font-size: 13px; background: var(--border-light); color: var(--text-muted); }
+.app-main { display: flex; flex: 1; overflow: hidden; }
+.app-sidebar { width: 280px; flex: none; background: var(--card-bg); border-right: 1px solid var(--border); padding: 16px; }
+.sb-title { font-size: 12px; font-weight: 600; color: var(--text-muted); letter-spacing: .5px; margin-bottom: 10px; }
+.sb-search { height: 32px; border: 1px solid var(--border); border-radius: var(--radius-sm); margin-bottom: 14px; }
+.sb-item { height: 34px; border-radius: var(--radius-sm); margin-bottom: 4px; background: var(--bg); }
+.sb-item.active { background: var(--primary-light); }
+.app-content { flex: 1; min-width: 0; overflow: hidden; padding: 24px; }
+.page-title { font-size: 18px; font-weight: 600; margin-bottom: 16px; }
+.ghost-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg); padding: 18px; margin-bottom: 14px; }
+.ghost-line { height: 10px; border-radius: 4px; background: var(--border-light); margin-bottom: 10px; }
+.ghost-line.w60 { width: 60%; }
+.ghost-line.w40 { width: 40%; }
+.stage[data-w="960"] .app-tab { padding: 0 14px; font-size: 13px; }
+.stage[data-w="960"] .app-header { padding: 0 16px; }
+
+/* ---------------- 设置弹窗（dvm-*，沿用组件实现） ---------------- */
+.dvm-overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,.4); display: none;
+    align-items: center; justify-content: center; z-index: 999; backdrop-filter: blur(2px);
+}
+.stage .dvm-overlay { position: absolute; }
+.dvm-overlay.show { display: flex; animation: dvmOverlayFade .2s ease; }
+@keyframes dvmOverlayFade { from { opacity: 0; } to { opacity: 1; } }
+.dvm-settings-modal {
+    background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow-lg);
+    width: 580px; max-width: 94vw; height: 480px; max-height: 84vh;
+    display: flex; flex-direction: column; overflow: hidden;
+    animation: dvmModalIn .25s cubic-bezier(.34,1.4,.64,1);
+}
+@keyframes dvmModalIn { from { opacity: 0; transform: scale(.92) translateY(10px); } to { opacity: 1; transform: none; } }
+.dvm-settings-header {
+    padding: 20px 24px; border-bottom: 1px solid var(--border-light);
+    display: flex; align-items: center; justify-content: space-between; flex: none;
+}
+.dvm-settings-title { font-size: 16px; font-weight: 600; }
+.dvm-settings-close { background: none; border: none; font-size: 20px; cursor: pointer; color: var(--text-muted); padding: 4px; line-height: 1; }
+.dvm-settings-close:hover { color: var(--text); }
+.dvm-settings-body { display: flex; flex: 1; overflow: hidden; min-height: 0; }
+.dvm-settings-nav {
+    width: 136px; flex: none; padding: 12px 8px; border-right: 1px solid var(--border-light);
+    display: flex; flex-direction: column; gap: 4px;
+}
+.dvm-settings-nav-item {
+    display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: var(--radius-sm);
+    background: none; border: none; cursor: pointer; font-size: 13.5px; color: var(--text-secondary);
+    text-align: left; transition: all .15s; font-family: var(--font); white-space: nowrap;
+}
+.dvm-settings-nav-item:hover { background: var(--bg); color: var(--text); }
+.dvm-settings-nav-item.active { background: var(--primary-light); color: var(--primary); font-weight: 600; }
+.dvm-settings-nav-item svg { flex: none; }
+.dvm-settings-content { flex: 1; min-width: 0; padding: 20px 24px; overflow-y: auto; }
+.dvm-settings-pane { display: none; }
+.dvm-settings-pane.active { display: block; animation: dvmPaneIn .2s ease; }
+@keyframes dvmPaneIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.dvm-group-title { font-size: 12px; font-weight: 600; color: var(--text-muted); letter-spacing: .5px; margin: 4px 0 12px; }
+.dvm-settings-pane .dvm-group:not(:first-child) { margin-top: 22px; }
+.dvm-group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.dvm-group-head .dvm-group-title { margin: 0; }
+
+/* 设置组件内新增元素（全部沿用变量，不引入新色） */
+.dvm-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 8px 16px; border-radius: var(--radius-sm); font-size: 13px; font-weight: 500;
+    cursor: pointer; border: 1px solid transparent; transition: all .15s;
+    font-family: var(--font); white-space: nowrap; background: none;
+}
+.dvm-btn-sm { padding: 4px 10px; font-size: 12px; }
+.dvm-btn-primary { background: var(--primary); color: #fff; }
+.dvm-btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+.dvm-btn-secondary { background: var(--card-bg); color: var(--text); border-color: var(--border); }
+.dvm-btn-secondary:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
+.dvm-btn-danger { background: var(--error); color: #fff; }
+.dvm-btn:disabled { opacity: .5; cursor: not-allowed; }
+.dvm-icon-btn {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px;
+    border: none; background: none; cursor: pointer; color: var(--text-muted);
+    font-size: 11.5px; font-family: var(--font); border-radius: 4px;
+}
+.dvm-icon-btn:hover:not(:disabled) { color: var(--primary); background: var(--primary-light); }
+.dvm-icon-btn:disabled { opacity: .45; cursor: not-allowed; }
+.dvm-path {
+    padding: 7px 9px; border-radius: 4px; background: var(--bg);
+    border: 1px solid var(--border-light); margin-bottom: 8px;
+}
+.dvm-path code {
+    display: block; font-size: 11.5px; line-height: 1.6; color: var(--text);
+    word-break: break-all; overflow-wrap: anywhere;
+}
+.dvm-meta-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-muted); margin-bottom: 8px; }
+.dvm-badge {
+    display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px;
+    border-radius: 4px; font-size: 10.5px; font-weight: 500; line-height: 1.6;
+    background: var(--border-light); color: var(--text-muted); white-space: nowrap;
+}
+.dvm-badge.ok { background: var(--success-light); color: var(--success); }
+.dvm-badge.warn { background: var(--warning-light); color: var(--warning); }
+.dvm-badge.err { background: var(--error-light); color: var(--error); }
+.dvm-badge.info { background: var(--secondary-light); color: var(--secondary); }
+.dvm-note {
+    display: flex; gap: 6px; padding: 7px 9px; border-radius: 4px; margin: 8px 0;
+    font-size: 11.5px; line-height: 1.6; border: 1px solid transparent;
+    background: var(--bg); color: var(--text-secondary);
+}
+.dvm-note.info { background: var(--secondary-light); color: var(--secondary); }
+.dvm-note.warn { background: var(--warning-light); color: var(--warning); }
+.dvm-note.err { background: var(--error-light); color: var(--error); }
+.dvm-note .ic { flex: none; }
+.dvm-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.dvm-file-row { padding: 8px 0; border-top: 1px solid var(--border-light); }
+.dvm-file-row:first-child { border-top: none; padding-top: 0; }
+.dvm-file-name { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dvm-file-name code { font-size: 11.5px; color: var(--text); word-break: break-all; }
+.dvm-file-meta { margin-top: 2px; font-size: 11px; color: var(--text-muted); font-family: var(--mono); }
+.dvm-foot-hint { margin-top: 8px; font-size: 11px; line-height: 1.6; color: var(--text-muted); }
+.dvm-mini-table { width: 100%; border-collapse: collapse; }
+.dvm-mini-table th { font-size: 10.5px; font-weight: 600; color: var(--text-muted); text-align: left; padding: 0 0 4px; }
+.dvm-mini-table td { font-size: 11.5px; padding: 6px 0; border-top: 1px solid var(--border-light); vertical-align: top; }
+.dvm-mini-table td:first-child { width: 54%; padding-right: 8px; }
+.dvm-mini-table code { font-size: 11px; word-break: break-all; }
+.dvm-summary { font-size: 12px; color: var(--text-secondary); line-height: 1.7; }
+.dvm-summary b { color: var(--text); font-weight: 600; }
+.dvm-loading { display: none; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); padding: 4px 0; }
+#paneData.is-loading .dvm-group-body { display: none; }
+#paneData.is-loading .dvm-loading { display: flex; }
+#paneData.is-loading .dvm-btn, #paneData.is-loading .dvm-icon-btn { opacity: .5; pointer-events: none; }
+#paneData.is-error .dvm-groups { display: none; }
+.dvm-error-block { display: none; padding: 14px; border: 1px solid var(--error); background: var(--error-light); border-radius: var(--radius); color: var(--error); font-size: 12px; line-height: 1.7; }
+#paneData.is-error .dvm-error-block { display: block; }
+.dvm-error-block .dvm-error-title { font-weight: 600; margin-bottom: 4px; }
+.dvm-spinner-mini { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: dvmSpin .7s linear infinite; }
+@keyframes dvmSpin { to { transform: rotate(360deg); } }
+
+/* 外观 / 关于（沿用组件，简化展示） */
+.dvm-theme-options { display: flex; gap: 10px; }
+.dvm-theme-option { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 10px 10px; border-radius: var(--radius); border: 2px solid var(--border); background: var(--card-bg); cursor: pointer; font-family: var(--font); }
+.dvm-theme-option.active { border-color: var(--primary); background: var(--primary-light); }
+.dvm-theme-option-name { font-size: 13px; font-weight: 500; color: var(--text); }
+.dvm-theme-option.active .dvm-theme-option-name { color: var(--primary); font-weight: 600; }
+.dvm-theme-option-desc { font-size: 11.5px; color: var(--text-muted); text-align: center; line-height: 1.4; }
+.dvm-theme-preview { width: 100%; height: 46px; display: flex; border-radius: 5px; overflow: hidden; border: 1px solid var(--border-light); }
+.dvm-tp-half { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+.dvm-tp-bar { height: 11px; flex: none; }
+.dvm-tp-lines { flex: 1; padding: 5px 6px; display: flex; flex-direction: column; gap: 3px; }
+.dvm-tp-line { height: 4px; border-radius: 2px; }
+.dvm-tp-light { background: #fff; }
+.dvm-tp-light .dvm-tp-bar { background: #f0f0f0; border-bottom: 1px solid #e5e7eb; }
+.dvm-tp-light .dvm-tp-line { background: #d7dbe0; }
+.dvm-tp-dark { background: #1a1d23; }
+.dvm-tp-dark .dvm-tp-bar { background: #232830; border-bottom: 1px solid #2d323b; }
+.dvm-tp-dark .dvm-tp-line { background: #3a414d; }
+.dvm-tp-divider { width: 1px; flex: none; background: var(--border); }
+.dvm-about-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; background: var(--bg); border-radius: var(--radius); }
+.dvm-about-version { font-size: 14px; font-weight: 600; }
+.dvm-about-version .dvm-version-tag { color: var(--primary); }
+.dvm-update-status { font-size: 12px; margin-top: 3px; color: var(--text-muted); }
+.dvm-link-list { display: flex; flex-direction: column; gap: 8px; }
+.dvm-link-item { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--card-bg); font-size: 12.5px; color: var(--text); }
+
+/* 弹窗（管理页 / 文档页共用产品样式） */
+.modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: none; align-items: center; justify-content: center; z-index: 1000; backdrop-filter: blur(2px); }
+.stage .modal-overlay { position: absolute; }
+.modal-overlay.show { display: flex; animation: overlayFade .2s ease; }
+@keyframes overlayFade { from { opacity: 0; } to { opacity: 1; } }
+.modal { background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow-lg); width: 460px; max-width: 90vw; max-height: 90vh; overflow-y: auto; }
+.confirm-modal { width: 380px; text-align: center; animation: confirmIn .28s cubic-bezier(.34,1.56,.64,1); }
+@keyframes confirmIn { from { opacity: 0; transform: scale(.88) translateY(16px); } to { opacity: 1; transform: none; } }
+.confirm-body { padding: 28px 28px 6px; }
+.confirm-icon { width: 52px; height: 52px; margin: 0 auto 14px; border-radius: 50%; font-size: 24px; line-height: 52px; background: var(--error-light); color: var(--error); }
+.confirm-title { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
+.confirm-message { font-size: 13px; color: var(--text-secondary); line-height: 1.7; word-break: break-all; text-align: left; }
+.confirm-message b { color: var(--text); font-weight: 600; }
+.confirm-message .confirm-warn { color: var(--error); }
+.confirm-message code { background: var(--bg); padding: 1px 5px; border-radius: 4px; font-size: 11.5px; color: var(--text); }
+.confirm-footer { display: flex; gap: 10px; padding: 18px 28px 24px; }
+.confirm-footer .btn { flex: 1; padding: 9px 16px; font-size: 14px; }
+
+/* Toast（舞台内） */
+.stage .toast-container { position: absolute; top: 70px; right: 24px; z-index: 1100; display: flex; flex-direction: column; gap: 8px; max-width: 400px; }
+.toast { padding: 12px 20px; border-radius: var(--radius); box-shadow: var(--shadow-lg); font-size: 13px; animation: slideIn .3s ease; max-width: 400px; }
+.toast-success { background: var(--success); color: #fff; }
+.toast-error { background: var(--error); color: #fff; }
+.toast-info { background: var(--secondary); color: #fff; }
+.toast-warning { background: var(--warning); color: #fff; }
+@keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* ---------------- 管理页：删除备份 ---------------- */
+.backup-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 10px; font-size: 12.5px; color: var(--text-secondary); }
+.backup-summary b { color: var(--text); font-weight: 600; }
+.backup-summary .sep { color: var(--border); }
+.backup-summary .unknown-line { flex-basis: 100%; font-size: 11.5px; color: var(--text-muted); }
+.backup-table { min-width: 696px; }
+.backup-table td { vertical-align: middle; }
+.stage[data-w="960"] .backup-table { font-size: 12px; }
+.stage[data-w="960"] .backup-table .btn-sm { font-size: 11.5px; padding: 4px 8px; }
+.backup-table th, .backup-table td { padding-left: 10px; padding-right: 10px; }
+.backup-table th:last-child, .backup-table td:last-child {
+    position: sticky; right: 0; z-index: 1;
+    background: var(--card-bg);
+    box-shadow: -8px 0 8px -8px rgba(0, 0, 0, .18);
+}
+.backup-table th:last-child { background: var(--bg); z-index: 2; }
+.stage[data-theme="dark"] .backup-table th:last-child,
+.stage[data-theme="dark"] .backup-table td:last-child { box-shadow: -8px 0 8px -8px rgba(0, 0, 0, .6); }
+.backup-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.backup-actions .btn-danger { flex: none; }
+.backup-actions .restore-note { font-size: 11px; color: var(--error); flex-basis: 100%; order: 3; }
+.backup-empty { padding: 16px; text-align: center; font-size: 12px; color: var(--text-muted); border: 1px dashed var(--border); border-radius: var(--radius); }
+.scroll-hint { display: none; margin-top: 6px; font-size: 11px; color: var(--text-muted); }
+.stage[data-w="960"] .scroll-hint { display: block; }
+
+/* ---------------- 文档页：按 ID 取回 ---------------- */
+.byid-bar { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+.byid-bar .form-label { margin: 0; font-size: 13px; font-weight: 500; line-height: 32px; flex: none; }
+.byid-bar .form-textarea {
+    flex: 1 1 320px; min-width: 220px; min-height: 56px; padding: 7px 10px;
+    border: 1px solid var(--border); border-radius: var(--radius-sm); font-family: var(--mono);
+    font-size: 12px; line-height: 1.5; resize: vertical; outline: none; background: var(--card-bg); color: var(--text);
+}
+.byid-bar .form-textarea:focus { border-color: var(--primary); }
+.byid-hint { margin-top: 6px; font-size: 12px; line-height: 1.6; color: var(--text-muted); }
+.nf-notice { align-items: flex-start; flex-wrap: wrap; }
+.nf-notice .nf-icon { flex: none; }
+.nf-notice .nf-body { flex: 1 1 240px; min-width: 200px; }
+.nf-notice .nf-copy { margin-left: auto; flex: none; background: var(--card-bg); border-color: var(--warning); color: var(--warning); }
+.nf-notice .nf-copy:hover { background: var(--warning); color: #fff; }
+.byid-result-meta { margin-bottom: 10px; font-size: 13px; color: var(--text-secondary); }
+.toolbar-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+
+/* ---------------- 状态矩阵 / 标注 ---------------- */
+.state-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1180px) { .state-grid { grid-template-columns: 1fr; } }
+.state-card { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 14px; background: var(--card-bg); }
+.state-card .sc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.state-card .sc-title { font-size: 12.5px; font-weight: 600; }
+.state-card .sc-desc { font-size: 11.5px; color: var(--text-secondary); line-height: 1.7; }
+
+/* 布局示意图（纯 CSS 线框） */
+.wf-grid { display: grid; grid-template-columns: 1.18fr 1fr; gap: 18px; align-items: start; }
+@media (max-width: 1180px) { .wf-grid { grid-template-columns: 1fr; } }
+.wf-card { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; background: var(--card-bg); }
+.wf-cap { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; background: var(--bg); border-bottom: 1px solid var(--border); font-size: 11.5px; }
+.wf-cap b { font-size: 12px; }
+.wf-cap span { color: var(--text-muted); font-family: var(--mono); }
+.wf-body { position: relative; background: var(--bg); overflow: hidden; }
+.wf-1280 { aspect-ratio: 1280 / 680; }
+.wf-960 { aspect-ratio: 960 / 680; }
+.wf-top { position: absolute; left: 0; right: 0; top: 0; height: 8.2%; background: var(--card-bg); border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 2.4%; padding: 0 2%; font-size: 8px; color: var(--text-muted); }
+.wf-side { position: absolute; left: 0; top: 8.2%; bottom: 0; width: 21.875%; background: var(--card-bg); border-right: 1px solid var(--border); }
+.wf-960 .wf-side { width: 29.17%; }
+.wf-main { position: absolute; left: 21.875%; right: 0; top: 8.2%; bottom: 0; padding: 3%; }
+.wf-960 .wf-main { left: 29.17%; }
+.wf-cardline { background: var(--card-bg); border: 1px solid var(--border); border-radius: 3px; height: 22%; margin-bottom: 3%; }
+.wf-modal {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: 45.3%; height: 70.6%; background: var(--card-bg); border: 1.5px solid var(--primary);
+    border-radius: 4px; box-shadow: var(--shadow-lg); display: flex; overflow: hidden;
+}
+.wf-960 .wf-modal { width: 60.4%; }
+.wf-modal-nav { width: 23.4%; background: var(--bg); border-right: 1px solid var(--border); padding: 4px; }
+.wf-modal-nav i { display: block; height: 8%; border-radius: 2px; background: var(--border); margin-bottom: 4%; }
+.wf-modal-nav i.on { background: var(--primary); opacity: .55; }
+.wf-modal-main { flex: 1; padding: 4px; }
+.wf-modal-main i { display: block; height: 4px; border-radius: 2px; background: var(--border-light); margin-bottom: 4px; }
+.wf-modal-main i.t { height: 3px; width: 32%; background: var(--primary); opacity: .5; margin-top: 6px; }
+.wf-pin {
+    position: absolute; z-index: 3; width: 16px; height: 16px; border-radius: 50%;
+    background: var(--primary); color: #fff; font-size: 9px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center; box-shadow: 0 0 0 2px var(--card-bg);
+}
+.wf-tag { position: absolute; z-index: 3; padding: 1px 4px; border-radius: 3px; background: var(--card-bg); border: 1px solid var(--primary); color: var(--primary); font-size: 9px; font-family: var(--mono); white-space: nowrap; }
+.pin-list { list-style: none; font-size: 12px; color: var(--text-secondary); line-height: 1.9; }
+.pin-list li { display: flex; gap: 8px; }
+.pin-list .n { flex: none; width: 16px; height: 16px; margin-top: 3px; border-radius: 50%; background: var(--primary); color: #fff; font-size: 9px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+.pin-list code { color: var(--text); }
+
+/* 文案清单 */
+.copy-table td:first-child { width: 92px; color: var(--text-muted); font-size: 11.5px; }
+.copy-table td:last-child { font-family: var(--mono); font-size: 11.5px; color: var(--text); }
+.tag-new { background: var(--warning-light); color: var(--warning); }
+.checklist { list-style: none; font-size: 12.5px; color: var(--text-secondary); line-height: 1.9; }
+.checklist li { padding-left: 18px; position: relative; }
+.checklist li::before { content: "□"; position: absolute; left: 0; color: var(--primary); }
+.checklist b { color: var(--text); }
+.footer-note { margin-top: 22px; font-size: 11.5px; color: var(--text-muted); line-height: 1.8; }
+@media (max-width: 760px) {
+    .wrap { padding: 20px 16px 72px; }
+    .sec { padding: 20px 16px; }
+    .doc-top { padding: 10px 16px; }
+    .hero h2 { font-size: 21px; }
+}
+</style>
+</head>
+<body>
+<div class="doc-top">
+    <div class="brand"><span class="brand-dot"></span><h1>DashVector-Manager · v1.4 页面设计稿</h1></div>
+    <div class="meta">
+        <span>基线 <b>main @ f201e73</b></span>
+        <span>场景 <b>配置与备份可见</b></span>
+        <span>稿期 <b>2026-12-17</b></span>
+    </div>
+</div>
+<div class="wrap">
+    <div class="hero">
+        <h2>配置与备份可见</h2>
+        <p>把「配置到底存在哪、文件和备份各是什么状态」从隐含行为变成可见信息。本文档包含 1280 / 960 两套布局示意、可交互原型、状态矩阵与研发实现约束；视觉全部沿用现有 <code>:root</code> 变量与 <code>dvm-*</code> 组件类，不新增色板。</p>
+        <div class="chips">
+            <span class="chip accent">范围一 · 设置弹窗「数据与配置」</span>
+            <span class="chip">范围二 · 管理页删除备份</span>
+            <span class="chip">范围三 · 文档页按 ID 取回</span>
+            <span class="chip">交互原型 <b>3</b> 处</span>
+        </div>
+    </div>
+    <!-- ==================== 1. 设计基线 ==================== -->
+    <section class="sec">
+        <div class="sec-head">
+            <span class="sec-no">01</span>
+            <div>
+                <h3>设计基线与变量</h3>
+                <p>所有新增界面只使用现有 token：文档中的色值直接抄自 <code>templates/index.html :root</code>，暗色值抄自 <code>static/components/settings/settings.css [data-theme="dark"]</code>。组件类继续用 <code>dvm-*</code> 前缀，宿主页面结构沿用 <code>.card / .data-table / .btn</code>。</p>
+            </div>
+        </div>
+        <div class="spec-grid">
+            <div class="box">
+                <h5>颜色变量（亮色 / 暗色）</h5>
+                <div class="table-wrap">
+                    <table class="data-table">
+                        <thead><tr><th>变量</th><th>亮色</th><th>暗色</th><th>用途</th></tr></thead>
+                        <tbody>
+                            <tr><td><code>--primary</code></td><td><code>#FF6A00</code></td><td><code>#ff7a1a</code></td><td>主按钮、序号、聚焦边框</td></tr>
+                            <tr><td><code>--primary-light</code></td><td><code>#fff3e8</code></td><td><code>#33200f</code></td><td>导航选中、提示底</td></tr>
+                            <tr><td><code>--bg</code> / <code>--card-bg</code></td><td><code>#f5f7fa</code> / <code>#fff</code></td><td><code>#111318</code> / <code>#1a1d23</code></td><td>页面底 / 卡片与弹窗</td></tr>
+                            <tr><td><code>--text</code> / <code>--text-secondary</code> / <code>--text-muted</code></td><td><code>#1a1a2e</code> / <code>#6b7280</code> / <code>#9ca3af</code></td><td><code>#e8eaee</code> / <code>#a3adb9</code> / <code>#6e7883</code></td><td>正文 / 辅助 / 弱化</td></tr>
+                            <tr><td><code>--border</code> / <code>--border-light</code></td><td><code>#e5e7eb</code> / <code>#f0f0f0</code></td><td><code>#2d323b</code> / <code>#232830</code></td><td>外框 / 分隔线</td></tr>
+                            <tr><td><code>--success</code> / <code>--warning</code> / <code>--error</code></td><td><code>#16a34a</code> / <code>#d97706</code> / <code>#dc2626</code></td><td><code>#4ade80</code> / <code>#fbbf24</code> / <code>#f87171</code></td><td>状态徽标、警示、危险按钮</td></tr>
+                            <tr><td><code>--radius</code> / <code>--radius-sm</code></td><td colspan="2"><code>8px</code> / <code>6px</code></td><td>弹窗卡片 / 按钮与代码块</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div>
+                <div class="box">
+                    <h5>字号与间距</h5>
+                    <ul>
+                        <li>弹窗标题 16px / 600；分组标题 12px / 600 / <code>letter-spacing .5px</code> / 颜色 <code>--text-muted</code></li>
+                        <li>正文与设置项 12–13px；路径与文件名 11.5px 等宽；状态徽标 10.5px；脚注 11px</li>
+                        <li>弹窗内边距：头部 20/24、内容 20/24；左侧导航 136px；分组间距 22px</li>
+                        <li>备份表格沿用 <code>.data-table</code>：单元格 10/12、表头 13px/600</li>
+                        <li>管理页卡片：<code>.card-body</code> 20px；汇总行与表格间距 10px</li>
+                        <li>文档页输入块：文本域 <code>min-height 56px</code>，提示 12px / 行高 1.6，与输入框间距 6px</li>
+                    </ul>
+                </div>
+                <div class="box" style="margin-top:12px">
+                    <h5>新增 dvm-* 类（同一套变量）</h5>
+                    <ul>
+                        <li><code>.dvm-path</code> 路径块：<code>--bg</code> 底 + <code>--border-light</code> 边，<code>break-all</code></li>
+                        <li><code>.dvm-badge</code> + <code>.ok/.warn/.err/.info</code>：10.5px 状态徽标</li>
+                        <li><code>.dvm-note</code> + <code>.info/.warn/.err</code>：11.5px 页内提示</li>
+                        <li><code>.dvm-file-row</code> / <code>.dvm-mini-table</code> / <code>.dvm-summary</code>：配置文件与汇总</li>
+                        <li><code>.dvm-error-block</code>：页内错误块 + 重试，禁止只用 toast</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ==================== 2. 两套布局示意 ==================== -->
+    <section class="sec">
+        <div class="sec-head">
+            <span class="sec-no">02</span>
+            <div>
+                <h3>1280 与 960 两套布局示意</h3>
+                <p>关键结论：设置弹窗宽高固定 <code>580 × 480</code>（<code>max-width:94vw</code>），在 960 应用窗口下仍是 580，因此两套宽度的差异不在弹窗本身，而在弹窗背后的页面与备份表格可用宽度。下方线框按比例缩小，标注均为实际 px。</p>
+            </div>
+        </div>
+        <div class="wf-grid">
+            <div class="wf-card">
+                <div class="wf-cap"><b>1280 × 680 应用窗口</b><span>侧栏 280 · 内容 1000</span></div>
+                <div class="wf-body wf-1280">
+                    <div class="wf-top"><span>概览</span><span>文档浏览</span><span>向量搜索</span><span>可视化</span><span>管理</span></div>
+                    <div class="wf-side"></div>
+                    <div class="wf-main"><div class="wf-cardline"></div><div class="wf-cardline"></div></div>
+                    <div class="wf-modal" style="left:50%">
+                        <div class="wf-modal-nav"><i class="on"></i><i></i><i></i></div>
+                        <div class="wf-modal-main"><i class="t"></i><i></i><i></i><i class="t"></i><i></i><i></i><i></i></div>
+                    </div>
+                    <span class="wf-tag" style="left:50%;top:12.5%;transform:translateX(-50%)">弹窗 580 × 480</span>
+                    <span class="wf-pin" style="left:28.6%;top:49%">1</span>
+                    <span class="wf-pin" style="left:47%;top:38%">2</span>
+                    <span class="wf-pin" style="left:66%;top:57%">3</span>
+                    <span class="wf-pin" style="left:70.4%;top:30%">4</span>
+                    <span class="wf-pin" style="left:26.5%;top:20%">5</span>
+                </div>
+            </div>
+            <div class="wf-card">
+                <div class="wf-cap"><b>960 × 680 应用窗口</b><span>侧栏 280 · 内容 680</span></div>
+                <div class="wf-body wf-960">
+                    <div class="wf-top"><span>概览</span><span>文档浏览</span><span>向量搜索</span><span>可视化</span><span>管理</span></div>
+                    <div class="wf-side"></div>
+                    <div class="wf-main"><div class="wf-cardline"></div><div class="wf-cardline"></div></div>
+                    <div class="wf-modal" style="left:50%">
+                        <div class="wf-modal-nav"><i class="on"></i><i></i><i></i></div>
+                        <div class="wf-modal-main"><i class="t"></i><i></i><i></i><i class="t"></i><i></i><i></i><i></i></div>
+                    </div>
+                    <span class="wf-tag" style="left:50%;top:12.5%;transform:translateX(-50%)">弹窗 580 × 480（不变）</span>
+                    <span class="wf-pin" style="left:22.5%;top:49%">1</span>
+                    <span class="wf-pin" style="left:47%;top:38%">2</span>
+                    <span class="wf-pin" style="left:65%;top:57%">3</span>
+                    <span class="wf-pin" style="left:68%;top:30%">4</span>
+                    <span class="wf-pin" style="left:19.6%;top:20%">5</span>
+                </div>
+            </div>
+        </div>
+        <div class="spec-grid" style="margin-top:16px">
+            <div class="box">
+                <h5>线框标注</h5>
+                <ul class="pin-list">
+                    <li><span class="n">1</span><span><b>左侧导航 136px</b>：三项纵向排列（外观 / 数据与配置 / 关于），项高 32px、间距 4px、内边距 <code>9px 12px</code>。</span></li>
+                    <li><span class="n">2</span><span><b>内容区宽 396px</b>：<code>580 − 136 − 24×2 = 396</code>；长路径必须 <code>word-break: break-all</code>，否则 396 宽会被撑破。</span></li>
+                    <li><span class="n">3</span><span><b>五组纵向滚动</b>：内容可视高约 372px（480 − 头部 68 − 上下内边距 40），五组必然超出一屏，滚动条只出现在右侧内容区。</span></li>
+                    <li><span class="n">4</span><span><b>分组间距 22px</b>，组标题 12px；每组头行右侧只放一个「刷新」文本按钮，不与主操作争位。</span></li>
+                    <li><span class="n">5</span><span><b>弹窗 580×480，四角 <code>--radius</code></b>；960 下 <code>94vw = 902px</code>，不触发收缩，因此无需第二套弹窗尺寸。</span></li>
+                </ul>
+            </div>
+            <div class="box">
+                <h5>两种宽度下的实际可用宽度</h5>
+                <div class="table-wrap">
+                    <table class="data-table">
+                        <thead><tr><th>区域</th><th>1280</th><th>960</th></tr></thead>
+                        <tbody>
+                            <tr><td>内容区（去掉侧栏）</td><td>1000</td><td>680</td></tr>
+                            <tr><td>tab-content 内宽（padding 24）</td><td>952</td><td>632</td></tr>
+                            <tr><td>卡片正文内宽（padding 20）</td><td>912</td><td>592</td></tr>
+                            <tr><td>备份表 6 列所需最小宽</td><td>696（富余）</td><td>696（溢出 110）</td></tr>
+                            <tr><td>设置弹窗内容宽 / 可视高</td><td>396 / 372</td><td>396 / 372</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="note" style="margin-top:10px">表格在 960 下的处理：<b>保留全部 6 列，中间列允许 <code>.table-wrap</code> 横向滚动，操作列 sticky 固定在右侧</b>，不删「大小 / 时间」。原因：这两列是判断「删哪一个备份」的依据，收列会把决策信息藏起来；如果只滚动而不固定操作列，960 下默认视口看不到「删除」，等于把本次新增入口藏起来了。<code>min-width:696px</code> 保证列不被压成多行，操作列加背景与左侧阴影并从表头到表体一起固定。</div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ==================== 3. 设置弹窗原型 ==================== -->
+    <section class="sec">
+        <div class="sec-head">
+            <span class="sec-no">03</span>
+            <div>
+                <h3>范围一 · 设置弹窗「数据与配置」页</h3>
+                <p>左侧导航顺序：外观 / 数据与配置 / 关于。页面自上而下五组，组标题全部使用 <code>.dvm-group-title</code>。下面的原型可以真实点击：切换宽度、切换目录状态、切换迁移状态、模拟读取中与失败重试、清空或制造未知大小的备份汇总。</p>
+            </div>
+        </div>
+
+        <div class="stage-toolbar">
+            <span class="label">应用窗口</span>
+            <div class="seg" id="widthSeg">
+                <button data-w-btn="1280" class="active">1280 宽</button>
+                <button data-w-btn="960">960 宽</button>
+            </div>
+            <span class="label">预览主题</span>
+            <div class="seg" id="themeSeg">
+                <button data-theme-btn="light" class="active">亮色</button>
+                <button data-theme-btn="dark">暗色</button>
+            </div>
+            <span class="label" style="margin-left:4px">配置目录</span>
+            <div class="seg" id="dirSeg">
+                <button data-dir="ok" class="active">正常</button>
+                <button data-dir="missing">不存在</button>
+                <button data-dir="readonly">不可写</button>
+                <button data-dir="override">便携被覆盖</button>
+                <button data-dir="explicit">显式指定</button>
+            </div>
+            <span class="label">便携模式</span>
+            <div class="seg" id="portableSeg">
+                <button data-portable="enabled">已启用</button>
+                <button data-portable="disabled" class="active">未启用</button>
+                <button data-portable="overridden">被覆盖</button>
+            </div>
+            <span class="label">迁移</span>
+            <div class="seg" id="migSeg">
+                <button data-mig="migrated" class="active">有迁移</button>
+                <button data-mig="none">无迁移</button>
+                <button data-mig="skip">便携跳过</button>
+                <button data-mig="unchecked">未检查</button>
+                <button data-mig="failed">失败</button>
+            </div>
+            <span class="label">读取</span>
+            <div class="seg" id="loadSeg">
+                <button data-load="ok" class="active">正常</button>
+                <button data-load="loading">读取中</button>
+                <button data-load="error">失败</button>
+            </div>
+            <span class="label">备份汇总</span>
+            <div class="seg" id="bkSeg">
+                <button data-bk="normal" class="active">正常</button>
+                <button data-bk="empty">空态</button>
+                <button data-bk="unknown">含未知大小</button>
+            </div>
+        </div>
+
+        <div class="stage-fit" id="fit-settings">
+            <div class="stage" id="stage-settings" data-w="1280" data-theme="light">
+                <div class="app-shell">
+                    <div class="app-header">
+                        <div class="app-tabs">
+                            <span class="app-tab">概览</span>
+                            <span class="app-tab">文档浏览</span>
+                            <span class="app-tab">向量搜索</span>
+                            <span class="app-tab">向量可视化</span>
+                            <span class="app-tab active">管理</span>
+                        </div>
+                        <div class="app-header-right">
+                            <span class="conn-badge"><span class="status-dot"></span>docs-demo</span>
+                            <span class="ver-badge">v1.4.0</span>
+                        </div>
+                    </div>
+                    <div class="app-main">
+                        <div class="app-sidebar">
+                            <div class="sb-title">连接</div>
+                            <div class="sb-search"></div>
+                            <div class="sb-item active"></div>
+                            <div class="sb-item"></div>
+                            <div class="sb-item"></div>
+                            <div class="sb-title" style="margin-top:18px">Embedding 模型</div>
+                            <div class="sb-item"></div>
+                            <div class="sb-item"></div>
+                        </div>
+                        <div class="app-content">
+                            <div class="page-title">集合管理</div>
+                            <div class="ghost-card"><div class="ghost-line w40"></div><div class="ghost-line w60"></div><div class="ghost-line"></div></div>
+                            <div class="ghost-card"><div class="ghost-line w40"></div><div class="ghost-line"></div><div class="ghost-line w60"></div></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 设置弹窗：结构、类名与 settings.js 保持一致 -->
+                <div class="dvm-overlay show" id="settingsOverlay">
+                    <div class="dvm-settings-modal">
+                        <div class="dvm-settings-header">
+                            <span class="dvm-settings-title">设置</span>
+                            <button class="dvm-settings-close" type="button" title="关闭">&times;</button>
+                        </div>
+                        <div class="dvm-settings-body">
+                            <div class="dvm-settings-nav">
+                                <button class="dvm-settings-nav-item" data-tab="appearance" type="button">
+                                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.8a6.2 6.2 0 0 1 0 12.4Z" fill="currentColor"/></svg>
+                                    外观
+                                </button>
+                                <button class="dvm-settings-nav-item active" data-tab="data" type="button">
+                                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M1.75 4.25c0-.55.45-1 1-1h3.1l1.4 1.5h5c.55 0 1 .45 1 1v6.5c0 .55-.45 1-1 1H2.75c-.55 0-1-.45-1-1v-8Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+                                    数据与配置
+                                </button>
+                                <button class="dvm-settings-nav-item" data-tab="about" type="button">
+                                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.3"/><path d="M8 7.1v4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="4.7" r=".85" fill="currentColor"/></svg>
+                                    关于
+                                </button>
+                            </div>
+                            <div class="dvm-settings-content">
+                                <div class="dvm-settings-pane" data-pane="appearance">
+                                    <div class="dvm-group-title">颜色主题</div>
+                                    <div class="dvm-theme-options">
+                                        <button class="dvm-theme-option" type="button">
+                                            <span class="dvm-theme-preview"><span class="dvm-tp-half dvm-tp-light"><span class="dvm-tp-bar"></span><span class="dvm-tp-lines"><span class="dvm-tp-line"></span><span class="dvm-tp-line" style="width:60%"></span></span></span><span class="dvm-tp-divider"></span><span class="dvm-tp-half dvm-tp-dark"><span class="dvm-tp-bar"></span><span class="dvm-tp-lines"><span class="dvm-tp-line"></span><span class="dvm-tp-line" style="width:60%"></span></span></span></span>
+                                            <span class="dvm-theme-option-name">跟随系统</span>
+                                            <span class="dvm-theme-option-desc">自动同步操作系统设置</span>
+                                        </button>
+                                        <button class="dvm-theme-option active" type="button">
+                                            <span class="dvm-theme-preview"><span class="dvm-tp-half dvm-tp-light"><span class="dvm-tp-bar"></span><span class="dvm-tp-lines"><span class="dvm-tp-line"></span><span class="dvm-tp-line" style="width:60%"></span></span></span></span>
+                                            <span class="dvm-theme-option-name">亮色模式</span>
+                                            <span class="dvm-theme-option-desc">浅色界面配色</span>
+                                        </button>
+                                        <button class="dvm-theme-option" type="button">
+                                            <span class="dvm-theme-preview"><span class="dvm-tp-half dvm-tp-dark"><span class="dvm-tp-bar"></span><span class="dvm-tp-lines"><span class="dvm-tp-line"></span><span class="dvm-tp-line" style="width:60%"></span></span></span></span>
+                                            <span class="dvm-theme-option-name">暗色模式</span>
+                                            <span class="dvm-theme-option-desc">深色界面配色</span>
+                                        </button>
+                                    </div>
+                                    <div class="dvm-group-title" style="margin-top:22px">主题说明</div>
+                                    <div class="dvm-note info">主题切换即时生效；「跟随系统」会随操作系统外观自动变化。</div>
+                                </div>
+
+                                <div class="dvm-settings-pane active" data-pane="data" id="paneData">
+                                    <div class="dvm-groups" id="dataGroups">
+                                        <!-- 1 配置目录 -->
+                                        <div class="dvm-group">
+                                            <div class="dvm-group-head">
+                                                <span class="dvm-group-title">配置目录</span>
+                                                <button class="dvm-icon-btn" type="button" id="dirRefresh">↻ 刷新</button>
+                                            </div>
+                                            <div class="dvm-group-body">
+                                                <div class="dvm-path"><code id="dirPathText">/Users/lee/Library/Application Support/DashVector-Manager</code></div>
+                                                <div class="dvm-meta-line">来源：<span class="dvm-badge" id="dirSourceBadge">系统默认目录</span></div>
+                                                <div id="dirNotes"></div>
+                                                <div class="dvm-actions">
+                                                    <button class="dvm-btn dvm-btn-secondary dvm-btn-sm" type="button" id="dirCopyBtn">复制路径</button>
+                                                    <button class="dvm-btn dvm-btn-secondary dvm-btn-sm" type="button" id="dirOpenBtn">打开目录</button>
+                                                </div>
+                                            </div>
+                                            <div class="dvm-loading"><span class="dvm-spinner-mini"></span> 读取中…</div>
+                                        </div>
+
+                                        <!-- 2 配置文件 -->
+                                        <div class="dvm-group">
+                                            <div class="dvm-group-head">
+                                                <span class="dvm-group-title">配置文件</span>
+                                                <span class="dvm-badge">仅元信息</span>
+                                            </div>
+                                            <div class="dvm-group-body" id="fileList">
+                                                <div class="dvm-file-row">
+                                                    <div class="dvm-file-name"><code>connections.json</code><span class="dvm-badge ok">已存在</span></div>
+                                                    <div class="dvm-file-meta">12.4 KB · 2026-12-17 10:21</div>
+                                                </div>
+                                                <div class="dvm-file-row">
+                                                    <div class="dvm-file-name"><code>embeddings.json</code><span class="dvm-badge">未创建</span></div>
+                                                    <div class="dvm-file-meta">— · —</div>
+                                                </div>
+                                                <div class="dvm-note warn" style="margin-top:10px">凭据以明文保存在此目录，请勿提交到版本库或对外共享</div>
+                                                <div class="dvm-foot-hint">这里只读取文件名、大小与修改时间，不读取也不展示文件内容。</div>
+                                            </div>
+                                            <div class="dvm-loading"><span class="dvm-spinner-mini"></span> 读取中…</div>
+                                        </div>
+
+                                        <!-- 3 便携模式 -->
+                                        <div class="dvm-group">
+                                            <div class="dvm-group-head">
+                                                <span class="dvm-group-title">便携模式</span>
+                                                <span class="dvm-badge" id="portableBadge">未启用</span>
+                                            </div>
+                                            <div class="dvm-group-body">
+                                                <div class="dvm-path"><code id="portablePath">D:\Apps\DashVector\portable.flag</code></div>
+                                                <div class="dvm-foot-hint" style="margin-top:0">放置空文件后配置读写切换到应用目录；删除后回到系统默认目录。切换只影响之后的读写，不会自动搬迁已有文件。</div>
+                                                <div id="portableNotes"></div>
+                                            </div>
+                                            <div class="dvm-loading"><span class="dvm-spinner-mini"></span> 读取中…</div>
+                                        </div>
+
+                                        <!-- 4 最近一次配置迁移 -->
+                                        <div class="dvm-group">
+                                            <div class="dvm-group-head">
+                                                <span class="dvm-group-title">最近一次配置迁移</span>
+                                                <span class="dvm-badge" id="migBadge">已检查</span>
+                                            </div>
+                                            <div class="dvm-group-body">
+                                                <div id="migBody"></div>
+                                                <div class="dvm-foot-hint">旧文件重命名为 <code>*.bak</code> 保留在原目录，不会删除。</div>
+                                            </div>
+                                            <div class="dvm-loading"><span class="dvm-spinner-mini"></span> 读取中…</div>
+                                        </div>
+
+                                        <!-- 5 本机删除备份 -->
+                                        <div class="dvm-group">
+                                            <div class="dvm-group-head">
+                                                <span class="dvm-group-title">本机删除备份</span>
+                                                <span class="dvm-badge" id="bkBadge">3 个</span>
+                                            </div>
+                                            <div class="dvm-group-body" id="bkBody">
+                                                <div class="dvm-summary" id="bkSummary">共 <b>3</b> 个备份 · 合计 <b>620 KB</b> · 最近 <b>2026-12-17 10:21</b></div>
+                                                <div id="bkUnknown"></div>
+                                                <div class="dvm-actions">
+                                                    <button class="dvm-btn dvm-btn-secondary dvm-btn-sm" type="button" id="bkOpenBtn">打开备份目录</button>
+                                                </div>
+                                                <div class="dvm-foot-hint">单条删除请到『管理 → 删除备份』操作。</div>
+                                            </div>
+                                            <div class="dvm-loading"><span class="dvm-spinner-mini"></span> 读取中…</div>
+                                        </div>
+                                    </div>
+
+                                    <div class="dvm-error-block" id="dataError">
+                                        <div class="dvm-error-title">读取配置与备份信息失败</div>
+                                        <div id="dataErrorText">无法读取配置目录：Permission denied</div>
+                                        <div class="dvm-actions">
+                                            <button class="dvm-btn dvm-btn-secondary dvm-btn-sm" type="button" id="dataRetry">重试</button>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div class="dvm-settings-pane" data-pane="about">
+                                    <div class="dvm-group-title">版本信息</div>
+                                    <div class="dvm-about-row">
+                                        <div>
+                                            <div class="dvm-about-version">DashVector-Manager <span class="dvm-version-tag">v1.4.0</span></div>
+                                            <div class="dvm-update-status">点击「检查更新」获取最新版本信息</div>
+                                        </div>
+                                        <button class="dvm-btn dvm-btn-primary dvm-btn-sm" type="button">检查更新</button>
+                                    </div>
+                                    <div class="dvm-group-title" style="margin-top:22px">链接</div>
+                                    <div class="dvm-link-list">
+                                        <div class="dvm-link-item"><span>项目主页</span><span>↗</span></div>
+                                        <div class="dvm-link-item"><span>问题反馈</span><span>↗</span></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="toast-container" id="toast-settings"></div>
+            </div>
+            <div class="stage-readout" id="settingsReadout">
+                <span>窗口 <b>1280 × 680</b></span>
+                <span>弹窗 <b>580 × 480</b></span>
+                <span>导航 <b>136px</b></span>
+                <span>内容 <b>396 × 372</b></span>
+                <span>缩放 <b>100%</b></span>
+            </div>
+        </div>
+
+        <h4 class="sub">五组内容规格 <span class="tag tag-gray">自上而下</span></h4>
+        <div class="state-grid">
+            <div class="state-card">
+                <div class="sc-head"><span class="sc-title">① 配置目录</span><span class="dvm-badge info" style="font-size:10.5px">来源优先于路径</span></div>
+                <div class="sc-desc">路径用 <code>&lt;code&gt;</code> 单行块展示并 <code>break-all</code>；来源行固定四选一：系统默认目录 / 便携模式 / 环境变量 DVM_CONFIG_DIR / 显式指定。按钮「复制路径」「打开目录」右对齐，组头右侧「刷新」为文本按钮。目录不存在时提示将在首次保存时创建，且「打开目录」禁用；目录不可写用红色警示；<code>portable.flag</code> 存在但被环境变量覆盖时用黄色警示，路径与来源必须显示环境变量目录。</div>
+            </div>
+            <div class="state-card">
+                <div class="sc-head"><span class="sc-title">② 配置文件</span><span class="dvm-badge">只读元信息</span></div>
+                <div class="sc-desc">固定两行 <code>connections.json</code> / <code>embeddings.json</code>：文件名 + 状态徽标 + 大小 + 修改时间。三种徽标：<span class="dvm-badge ok">已存在</span> <span class="dvm-badge">未创建</span> <span class="dvm-badge err">无法读取</span>。未创建显示 <code>— · —</code>，不要显示 0 B。凭据明文提示固定放在两行之后，颜色 <code>--warning</code>；下方脚注声明不读取内容。</div>
+            </div>
+            <div class="state-card">
+                <div class="sc-head"><span class="sc-title">③ 便携模式</span><span class="dvm-badge">状态与说明</span></div>
+                <div class="sc-desc">展示 <code>portable.flag</code> 完整路径 + 已启用/未启用徽标 + 指定说明原文。被 <code>DVM_CONFIG_DIR</code> 覆盖时徽标仍为「已启用」，但追加黄色警示说明「实际未生效」，避免用户误以为读写已切到应用目录。</div>
+            </div>
+            <div class="state-card">
+                <div class="sc-head"><span class="sc-title">④ 最近一次配置迁移</span><span class="dvm-badge warn">五态</span></div>
+                <div class="sc-desc">两列表格「文件名 / 处理结果」，组头徽标区分「已检查 / 已跳过 / 未检查 / 迁移失败」。<b>未执行迁移检查必须显示「本次启动未执行迁移检查」，不能落成「没有迁移」</b>；无迁移与未检查是两种语义。旧文件 <code>*.bak</code> 保留在原目录的提示固定展示。</div>
+            </div>
+            <div class="state-card">
+                <div class="sc-head"><span class="sc-title">⑤ 本机删除备份</span><span class="dvm-badge">汇总</span></div>
+                <div class="sc-desc">汇总行「共 N 个备份 · 合计 X · 最近 Y」；「打开备份目录」；固定提示「单条删除请到『管理 → 删除备份』操作」。空态不显示 0 B 的假合计；有未知大小的文件时另起一行「另有 n 个文件大小未知」，合计只累计已知文件并明确标注。</div>
+            </div>
+            <div class="state-card">
+                <div class="sc-head"><span class="sc-title">加载与失败</span><span class="dvm-badge info">页内反馈</span></div>
+                <div class="sc-desc">加载时每组内容替换成「读取中…」+ 12px 迷你 spinner，所有按钮禁用（<code>pointer-events:none</code> + 50% 透明度）；失败时整页显示页内错误块 + 「重试」，不用 toast 代替。单组失败也走整页错误块，避免五组各自重试造成语义混乱。</div>
+            </div>
+        </div>
+    </section>
+    <!-- ==================== 4. 管理页 · 删除备份 ==================== -->
+    <section class="sec">
+        <div class="sec-head">
+            <span class="sec-no">04</span>
+            <div>
+                <h3>范围二 · 管理页「删除备份」卡片</h3>
+                <p>列顺序改为：备份文件 / 集合 / 条数 / 大小 / 时间 / 操作；表格上方增加汇总行；操作列在「恢复（可先预检）」右侧增加红色小按钮「删除」。点击任意「删除」可打开可交互的确认弹窗，确认后该行从列表中移除并更新汇总（仅演示）。</p>
+            </div>
+        </div>
+
+        <div class="stage-toolbar">
+            <span class="label">应用窗口</span>
+            <div class="seg" id="widthSeg2">
+                <button data-w-btn="1280" class="active">1280 宽</button>
+                <button data-w-btn="960">960 宽</button>
+            </div>
+            <span class="label">预览主题</span>
+            <div class="seg" id="themeSeg2">
+                <button data-theme-btn="light" class="active">亮色</button>
+                <button data-theme-btn="dark">暗色</button>
+            </div>
+            <span class="label">提示：960 下操作列固定在右侧，其余列可横向滚动</span>
+        </div>
+
+        <div class="stage-fit" id="fit-manage">
+            <div class="stage" id="stage-manage" data-w="1280" data-theme="light">
+                <div class="app-shell">
+                    <div class="app-header">
+                        <div class="app-tabs">
+                            <span class="app-tab">概览</span>
+                            <span class="app-tab">文档浏览</span>
+                            <span class="app-tab">向量搜索</span>
+                            <span class="app-tab">向量可视化</span>
+                            <span class="app-tab active">管理</span>
+                        </div>
+                        <div class="app-header-right">
+                            <span class="conn-badge"><span class="status-dot"></span>docs-demo</span>
+                            <span class="ver-badge">v1.4.0</span>
+                        </div>
+                    </div>
+                    <div class="app-main">
+                        <div class="app-sidebar">
+                            <div class="sb-title">连接</div>
+                            <div class="sb-search"></div>
+                            <div class="sb-item active"></div>
+                            <div class="sb-item"></div>
+                            <div class="sb-item"></div>
+                            <div class="sb-title" style="margin-top:18px">Embedding 模型</div>
+                            <div class="sb-item"></div>
+                            <div class="sb-item"></div>
+                        </div>
+                        <div class="app-content">
+                            <div class="page-title">集合管理</div>
+                            <div class="card" id="backup-card">
+                                <div class="card-header">
+                                    <span class="card-title">删除备份（本机）</span>
+                                    <div style="display:flex;align-items:center;gap:8px">
+                                        <span class="form-hint" style="margin:0">删除前自动备份到配置目录的 backups/ · 恢复锁定备份所属集合</span>
+                                        <button class="btn btn-secondary btn-sm" type="button" id="mgRefresh">刷新</button>
+                                    </div>
+                                </div>
+                                <div class="card-body">
+                                    <div class="backup-summary" id="mgSummary"></div>
+                                    <div class="table-wrap" id="mgTableWrap">
+                                        <table class="data-table backup-table">
+                                            <colgroup>
+                                                <col style="width:170px"><col style="width:100px"><col style="width:72px">
+                                                <col style="width:74px"><col style="width:110px"><col style="width:170px">
+                                            </colgroup>
+                                            <thead>
+                                                <tr><th>备份文件</th><th>集合</th><th>条数</th><th>大小</th><th>时间</th><th>操作</th></tr>
+                                            </thead>
+                                            <tbody id="mgRows"></tbody>
+                                        </table>
+                                    </div>
+                                    <div class="backup-empty" id="mgEmpty" style="display:none">本机还没有删除备份。</div>
+                                    <div class="scroll-hint">操作列固定在右侧 · 其余列可横向滚动（表格宽 696px）</div>
+                                    <div class="form-hint" style="margin-top:8px">备份目录：<code>/Users/lee/Library/Application Support/DashVector-Manager/backups</code> · 恢复前先预检：可选择跳过已存在或覆盖，维度不符会在写入前报出，原备份文件保留。</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="modal-overlay" id="delOverlay">
+                    <div class="modal confirm-modal">
+                        <div class="confirm-body">
+                            <div class="confirm-icon">⚠</div>
+                            <div class="confirm-title">删除备份</div>
+                            <div class="confirm-message" id="delBody"></div>
+                        </div>
+                        <div class="confirm-footer">
+                            <button class="btn btn-secondary" type="button" id="delCancel">取消</button>
+                            <button class="btn btn-danger" type="button" id="delOk">永久删除</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="toast-container" id="toast-manage"></div>
+            </div>
+            <div class="stage-readout" id="manageReadout">
+                <span>窗口 <b>1280 × 680</b></span>
+                <span>卡片内宽 <b>912</b></span>
+                <span>表格最小宽 <b>696</b></span>
+                <span>横向滚动 <b>否</b></span>
+                <span>缩放 <b>100%</b></span>
+            </div>
+        </div>
+
+        <h4 class="sub">卡片规格</h4>
+        <div class="spec-grid">
+            <div class="state-card">
+                <div class="sc-head"><span class="sc-title">列与汇总</span><span class="tag tag-gray">6 列</span></div>
+                <div class="sc-desc">表头固定六列：备份文件（等宽文件名，可换行）/ 集合 / 条数 / 大小 / 时间 / 操作。汇总行放在表格上方、<code>.card-body</code> 顶部，文案「共 N 个备份 · 合计 X · 最近 Y」，数字用 <code>&lt;b&gt;</code> 加重；为空时整块换成空态，不显示 0 B 合计。</div>
+            </div>
+            <div class="state-card">
+                <div class="sc-head"><span class="sc-title">操作列</span><span class="dvm-badge err">危险操作</span></div>
+                <div class="sc-desc">顺序固定：<code>.btn-secondary.btn-sm</code>「恢复（可先预检）」+ <code>.btn-danger.btn-sm</code>「删除」。集合已不存在时「恢复」<code>disabled</code> 并保留原因，<b>「删除」仍可用</b>，并且不因禁用态改变删除按钮的红色语义。两个按钮允许换行，不压缩到 12px 以下。</div>
+            </div>
+            <div class="state-card">
+                <div class="sc-head"><span class="sc-title">未知值</span><span class="dvm-badge warn">不能猜</span></div>
+                <div class="sc-desc">条数为空显示「条数未知」，大小为空显示「大小未知」；汇总里单独注明「另有 n 个文件大小未知」，合计只累计已知文件。未知值不要显示 0、<code>—</code> 或「0 B」，否则会被理解为真实数据。</div>
+            </div>
+            <div class="state-card">
+                <div class="sc-head"><span class="sc-title">删除确认弹窗</span><span class="tag tag-red">不可恢复</span></div>
+                <div class="sc-desc">沿用 <code>.confirm-modal</code>（380px）：标题「删除备份」；正文逐项列出文件名、条数、集合、创建时间、大小，并加红色警示「删除后无法恢复；集合中已存在的文档不受影响」；取消 + 红色「永久删除」。危险按钮不做默认聚焦，回车不直接提交。</div>
+            </div>
+        </div>
+        <div class="note" style="margin-top:14px">960 宽取舍：删掉「大小 / 时间」会让用户无法判断该删哪一份，因此<b>不删列、不折叠</b>；表体设 <code>min-width:696px</code>，中间列在 <code>.table-wrap</code> 内横向滚动，<b>操作列 sticky 固定在右侧</b>（<code>position:sticky;right:0</code> + 卡片底色 + 左侧阴影），保证「删除」入口在窄屏首屏可见。表体字号在 960 降到 12px、按钮 11.5px，避免「条数未知 / 大小未知」折成两行；滚动条常驻，卡片下方显示「操作列固定在右侧」提示。</div>
+    </section>
+
+    <!-- ==================== 5. 文档页按 ID 取回 ==================== -->
+    <section class="sec">
+        <div class="sec-head">
+            <span class="sec-no">05</span>
+            <div>
+                <h3>范围三 · 文档页「按 ID 取回」收口</h3>
+                <p>提示文案收口为一句完整说明，超限时在发起请求前拦截：不进入加载态、不替换表格，直接 toast。未找到提示条右侧新增复制按钮。可点击下方按钮演示三种情况。</p>
+            </div>
+        </div>
+
+        <div class="stage-toolbar">
+            <span class="label">应用窗口</span>
+            <div class="seg" id="widthSeg3">
+                <button data-w-btn="1280" class="active">1280 宽</button>
+                <button data-w-btn="960">960 宽</button>
+            </div>
+            <span class="label">演示</span>
+            <button class="btn btn-secondary btn-sm" type="button" id="paste240">粘贴 240 个 ID 并点击取回</button>
+            <button class="btn btn-secondary btn-sm" type="button" id="simulateNf">模拟 3 个 ID 未找到</button>
+            <label style="font-size:12px;color:var(--text-secondary);display:inline-flex;align-items:center;gap:5px;margin-left:4px">
+                <input type="checkbox" id="copyFail"> 模拟复制失败
+            </label>
+        </div>
+
+        <div class="stage-fit" id="fit-docs">
+            <div class="stage" id="stage-docs" data-w="1280" data-theme="light">
+                <div class="app-shell">
+                    <div class="app-header">
+                        <div class="app-tabs">
+                            <span class="app-tab">概览</span>
+                            <span class="app-tab active">文档浏览</span>
+                            <span class="app-tab">向量搜索</span>
+                            <span class="app-tab">向量可视化</span>
+                            <span class="app-tab">管理</span>
+                        </div>
+                        <div class="app-header-right">
+                            <span class="conn-badge"><span class="status-dot"></span>docs-demo</span>
+                            <span class="ver-badge">v1.4.0</span>
+                        </div>
+                    </div>
+                    <div class="app-main">
+                        <div class="app-sidebar">
+                            <div class="sb-title">连接</div>
+                            <div class="sb-search"></div>
+                            <div class="sb-item active"></div>
+                            <div class="sb-item"></div>
+                            <div class="sb-item"></div>
+                            <div class="sb-title" style="margin-top:18px">Embedding 模型</div>
+                            <div class="sb-item"></div>
+                            <div class="sb-item"></div>
+                        </div>
+                        <div class="app-content">
+                            <div class="page-title">文档浏览</div>
+                            <div class="card">
+                                <div class="card-header">
+                                    <span class="card-title">文档列表 — docs_demo</span>
+                                    <div style="display:flex;align-items:center;gap:8px">
+                                        <span class="form-hint" style="margin:0">显示数量 100</span>
+                                        <button class="btn btn-secondary btn-sm" type="button">换一批</button>
+                                        <button class="btn btn-secondary btn-sm" type="button">导出本页</button>
+                                    </div>
+                                </div>
+                                <div class="card-body" style="padding-bottom:14px">
+                                    <div class="byid-bar">
+                                        <label class="form-label">按 ID 取回</label>
+                                        <textarea class="form-textarea" id="idsInput" rows="2" placeholder="粘贴文档 ID，逗号或换行分隔">doc-0001, doc-0002, doc-0003, doc-0004, doc-0005</textarea>
+                                        <button class="btn btn-secondary btn-sm" type="button" id="fetchBtn">按 ID 取回</button>
+                                    </div>
+                                    <div class="byid-hint" id="byidHint">精确取回，不受当前采样/过滤影响；结果复用下方表格、详情与导出。单次最多 200 个 ID，重复自动去重。</div>
+                                </div>
+                                <div class="card-body" id="docContent">
+                                    <div class="sample-notice nf-notice" id="nfNotice">
+                                        <span class="nf-icon">⚠</span>
+                                        <div class="nf-body">
+                                            <strong><span id="nfCount">3</span> 个 ID 未找到（not_found）。</strong>
+                                            <div style="margin-top:4px"><span id="nfList"><code>doc-0108</code>、<code>doc-0142</code>、<code>doc-0311</code></span></div>
+                                            <div style="margin-top:4px">未找到不代表集合为空；可检查 ID 或点击「重放当前采样」回到采样视图。</div>
+                                        </div>
+                                        <button class="btn btn-secondary btn-sm nf-copy" type="button" id="nfCopyBtn">复制未找到的 ID (3)</button>
+                                    </div>
+                                    <div class="byid-result-meta">按 ID 取回 <strong>5</strong> 条文档，向量维度: 768</div>
+                                    <div class="table-wrap">
+                                        <table class="data-table">
+                                            <thead><tr><th style="width:36px"><input type="checkbox" disabled></th><th>ID</th><th>title</th><th>向量预览</th><th>操作</th></tr></thead>
+                                            <tbody>
+                                                <tr><td><input type="checkbox" disabled></td><td><strong>doc-0001</strong></td><td>向量检索入门</td><td><span class="mono" style="font-size:11px;color:var(--text-muted)">[0.12, -0.04, 0.88 …]</span></td><td><button class="btn btn-secondary btn-sm" type="button">详情</button></td></tr>
+                                                <tr><td><input type="checkbox" disabled></td><td><strong>doc-0002</strong></td><td>集合与分区</td><td><span class="mono" style="font-size:11px;color:var(--text-muted)">[0.33, 0.07, -0.21 …]</span></td><td><button class="btn btn-secondary btn-sm" type="button">详情</button></td></tr>
+                                                <tr><td><input type="checkbox" disabled></td><td><strong>doc-0003</strong></td><td>相似度度量</td><td><span class="mono" style="font-size:11px;color:var(--text-muted)">[-0.09, 0.42, 0.15 …]</span></td><td><button class="btn btn-secondary btn-sm" type="button">详情</button></td></tr>
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="toast-container" id="toast-docs"></div>
+            </div>
+            <div class="stage-readout" id="docsReadout">
+                <span>窗口 <b>1280 × 680</b></span>
+                <span>内容内宽 <b>952</b></span>
+                <span>提示条按钮 <b>自动右对齐</b></span>
+                <span>缩放 <b>100%</b></span>
+            </div>
+        </div>
+
+        <h4 class="sub">交互规则</h4>
+        <div class="state-grid">
+            <div class="state-card">
+                <div class="sc-head"><span class="sc-title">提示文案</span><span class="dvm-badge info">固定原文</span></div>
+                <div class="sc-desc">输入框下方独立一行（不挤在按钮右侧），12px / <code>--text-muted</code>：<br>「精确取回，不受当前采样/过滤影响；结果复用下方表格、详情与导出。单次最多 200 个 ID，重复自动去重。」</div>
+            </div>
+            <div class="state-card">
+                <div class="sc-head"><span class="sc-title">超过 200 个 ID</span><span class="dvm-badge err">入口拦截</span></div>
+                <div class="sc-desc">先按分隔符拆分并去重，再用去重后的数量判断。&gt; 200 时不写 <code>#doc-content</code>、不显示 spinner、不发请求，直接 toast：「单次最多取回 200 个 ID，当前 N 个，请分批粘贴」。N 为去重后的数量。</div>
+            </div>
+            <div class="state-card">
+                <div class="sc-head"><span class="sc-title">not_found 提示条</span><span class="dvm-badge warn">新增按钮</span></div>
+                <div class="sc-desc">沿用 <code>.sample-notice</code> 黄色提示条，在其右侧（<code>margin-left:auto</code>）加「复制未找到的 ID (N)」。复制内容为全部未找到 ID，逗号 + 换行分隔，数量取 N。成功 toast「已复制 N 个未找到的 ID」；失败 toast「复制失败，请手动选择提示条中的 ID」。</div>
+            </div>
+            <div class="state-card">
+                <div class="sc-head"><span class="sc-title">窄屏与复制降级</span><span class="tag tag-gray">960</span></div>
+                <div class="sc-desc">960 下提示条允许 <code>flex-wrap</code>，按钮换到下一行并保持右对齐；文本域 <code>flex:1 1 320px</code>、按钮不换行。复制优先 <code>navigator.clipboard</code>，在 file:// 或权限被拒时降级为 <code>document.execCommand('copy')</code>；两者都失败才提示手动选择。</div>
+            </div>
+        </div>
+    </section>
+    <!-- ==================== 6. 文案与实现约束 ==================== -->
+    <section class="sec">
+        <div class="sec-head">
+            <span class="sec-no">06</span>
+            <div>
+                <h3>文案清单与研发实现约束</h3>
+                <p>需求中给定的文案在实现时必须逐字使用，不做同义替换；标为「新增」的句子是为了覆盖状态而补的，建议产品确认后再定稿。</p>
+            </div>
+        </div>
+        <h4 class="sub">文案清单</h4>
+        <div class="table-wrap">
+            <table class="data-table copy-table">
+                <thead><tr><th>位置</th><th>类型</th><th>文案（原文）</th></tr></thead>
+                <tbody>
+                    <tr><td>配置文件组</td><td>给定</td><td>凭据以明文保存在此目录，请勿提交到版本库或对外共享</td></tr>
+                    <tr><td>便携模式组</td><td>给定</td><td>放置空文件后配置读写切换到应用目录；删除后回到系统默认目录。切换只影响之后的读写，不会自动搬迁已有文件。</td></tr>
+                    <tr><td>迁移组</td><td>给定</td><td>旧文件重命名为 <code>*.bak</code> 保留在原目录</td></tr>
+                    <tr><td>迁移·未检查</td><td>给定</td><td>本次启动未执行迁移检查</td></tr>
+                    <tr><td>备份组</td><td>给定</td><td>单条删除请到『管理 → 删除备份』操作</td></tr>
+                    <tr><td>备份汇总</td><td>给定</td><td>共 N 个备份 · 合计 X · 最近 Y</td></tr>
+                    <tr><td>备份·未知大小</td><td>给定</td><td>另有 n 个文件大小未知</td></tr>
+                    <tr><td>删除确认</td><td>给定</td><td>删除后无法恢复；集合中已存在的文档不受影响</td></tr>
+                    <tr><td>删除确认</td><td>给定</td><td>永久删除（按钮） / 删除备份（标题）</td></tr>
+                    <tr><td>按 ID 取回</td><td>给定</td><td>精确取回，不受当前采样/过滤影响；结果复用下方表格、详情与导出。单次最多 200 个 ID，重复自动去重。</td></tr>
+                    <tr><td>超限 toast</td><td>给定</td><td>单次最多取回 200 个 ID，当前 N 个，请分批粘贴</td></tr>
+                    <tr><td>复制按钮</td><td>给定</td><td>复制未找到的 ID (N)</td></tr>
+                    <tr><td>复制成功</td><td>给定</td><td>已复制 N 个未找到的 ID</td></tr>
+                    <tr><td>复制失败</td><td>给定</td><td>复制失败，请手动选择提示条中的 ID</td></tr>
+                    <tr><td>目录不存在</td><td><span class="tag tag-new">新增</span></td><td>目录尚不存在，将在首次保存时自动创建。</td></tr>
+                    <tr><td>目录不可写</td><td><span class="tag tag-new">新增</span></td><td>目录不可写，保存连接或 Embedding 配置会失败。请检查目录权限或改用其他目录。</td></tr>
+                    <tr><td>便携被覆盖</td><td><span class="tag tag-new">新增</span></td><td>已启用便携模式，但被环境变量 DVM_CONFIG_DIR 覆盖，实际未生效；配置读写仍使用环境变量指定的目录。</td></tr>
+                    <tr><td>目录显式指定</td><td><span class="tag tag-new">新增</span></td><td>配置目录由启动参数显式指定，优先级高于环境变量与便携模式。</td></tr>
+                    <tr><td>迁移·无</td><td><span class="tag tag-new">新增</span></td><td>本次启动已完成迁移检查，没有需要迁移的文件。</td></tr>
+                    <tr><td>迁移·跳过</td><td><span class="tag tag-new">新增</span></td><td>便携模式已启用，配置目录与应用目录一致，本次跳过迁移检查。</td></tr>
+                    <tr><td>迁移·未检查补充</td><td><span class="tag tag-new">新增</span></td><td>本次启动未执行迁移检查，因此无法判断是否存在待迁移文件。</td></tr>
+                    <tr><td>迁移·失败</td><td><span class="tag tag-new">新增</span></td><td>旧文件已保留在原目录，可手动复制到上方配置目录后重试。</td></tr>
+                    <tr><td>备份·空</td><td><span class="tag tag-new">新增</span></td><td>本机还没有删除备份。</td></tr>
+                </tbody>
+            </table>
+        </div>
+
+        <h4 class="sub">研发实现约束 <span class="tag tag-gray">按优先级</span></h4>
+        <div class="spec-grid">
+            <div class="box">
+                <h5>数据与语义</h5>
+                <ul class="checklist">
+                    <li><b>来源由服务端判定。</b>回传 <code>source</code> 枚举（默认 / 便携 / 环境变量 / 显式），前端不重算；<code>CONFIG_DIR_OVERRIDE</code> 仅供测试注入，不要做成 UI 选项。</li>
+                    <li><b>只 stat 不读内容。</b>文件状态来自 <code>os.stat</code>，禁止为展示大小/时间去解析 JSON；失败时状态为「无法读取」而不是「未创建」。</li>
+                    <li><b>迁移检查要三态。</b>未执行迁移检查必须回传 <code>migration_checked:false</code>，不能用空数组表达「没有迁移」；嵌入启动（import app 后由宿主/调试器拉起）就属于这一态。</li>
+                    <li><b>便携覆盖要显式回传。</b><code>get_config_dir()</code> 已实现 env &gt; portable 的优先级，UI 额外需要 <code>portable_flag_exists</code> 与 <code>portable_effective</code>，否则无法解释「flag 在但不生效」。</li>
+                    <li><b>未知值保持 null。</b>备份 <code>count</code>/<code>size</code> 可能为空，接口回 null 并统计 <code>unknown_size_count</code>；合计只累计非空值，前端不得显示 0。</li>
+                </ul>
+            </div>
+            <div class="box">
+                <h5>接口与安全</h5>
+                <ul class="checklist">
+                    <li>建议新增 <code>GET /api/config/info</code> 一次返回：目录、来源、可写、两个文件元信息、便携状态、迁移结果、备份汇总。避免设置页打开时并发 4–5 个请求。</li>
+                    <li>「打开目录」「打开备份目录」走独立的 <code>POST /api/open_path</code>，仅允许配置目录与 backups 目录（<code>realpath</code> 前缀校验），不要复用可打开任意 URL 的 <code>/api/open_url</code>。</li>
+                    <li>单条删除新增 <code>DELETE /api/backups/&lt;filename&gt;</code>，必须复用 <code>_resolve_backup_file()</code> 的路径穿越校验，只允许 <code>dv-backup-*.jsonl</code>，不得删除 <code>*.bak</code> 或配置文件。</li>
+                    <li>「打开目录」在目录不存在时禁用；即使前端禁用，后端仍要兜底返回明确错误。</li>
+                    <li>200 限制放在 <code>parseDocIdsInput()</code> 去重之后、写 loading 之前；超限直接 return，不发请求。</li>
+                </ul>
+            </div>
+            <div class="box">
+                <h5>布局与交互</h5>
+                <ul class="checklist">
+                    <li>弹窗滚动依赖 <code>.dvm-settings-body{min-height:0}</code> 与内容区 <code>overflow-y:auto</code>；不要给 480px 弹窗整体加滚动，否则头部会跟着滚走。</li>
+                    <li>长路径三处都要 <code>word-break:break-all</code>：配置目录、<code>portable.flag</code>、备份文件名；否则 396px 内容宽会被撑破。</li>
+                    <li>备份表 960 下不删列：<code>.backup-table{min-width:696px}</code>，中间列横向滚动；操作列 <code>position:sticky;right:0</code>，单元格用 <code>--card-bg</code> 遮住滚动内容并加左侧阴影，表头也要 sticky 且用 <code>--bg</code> 底色。暗色下阴影单独加深。</li>
+                    <li>加载态禁用组内所有按钮（含刷新/复制/打开），避免读到半更新状态；失败态用页内错误块 + 重试，toast 只做结果回执。</li>
+                    <li>删除确认弹窗不默认聚焦「永久删除」，回车不提交；确认后刷新列表与汇总，失败保留弹窗或就地报错。</li>
+                    <li>复制未找到 ID：保留接口返回顺序，逗号或换行分隔，数量与按钮括号一致；失败走手动选择提示。</li>
+                </ul>
+            </div>
+            <div class="box">
+                <h5>视觉与暗色</h5>
+                <ul class="checklist">
+                    <li>新增元素只允许用现有变量；不要新增十六进制色值。暗色下 <code>.dvm-path</code> 用 <code>--bg</code> 而非固定浅灰。</li>
+                    <li>徽标语义：已存在/已复制→<code>--success</code>；未创建/无迁移→<code>--text-muted</code>；警示→<code>--warning</code>；失败→<code>--error</code>。颜色必须配文字，不单靠颜色区分。</li>
+                    <li>设置导航新增项沿用 136px 导航与 13.5px 字号；图标用 14px 线性文件夹 SVG（<code>currentColor</code>），不要用彩色 emoji，避免暗色主题下色偏。</li>
+                    <li>文档页提示条按钮与黄色提示条同色系（<code>--warning</code> 描边），不抢主按钮的橙色。</li>
+                </ul>
+            </div>
+        </div>
+        <div class="footer-note">
+            说明：本文件是设计稿与可交互原型，所有数据为演示数据；交互只在本页内生效，不连接真实 DashVector 集群。未修改仓库其他文件，未提交、未推送。基线 commit <code>f201e73</code>。
+        </div>
+    </section>
+</div>
+<script>
+(function () {
+    'use strict';
+    const $ = (sel, root) => (root || document).querySelector(sel);
+    const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+    /* ---------------- 通用：toast / 舞台缩放 / 宽度主题 ---------------- */
+    function toast(hostId, msg, type) {
+        const host = document.getElementById(hostId);
+        if (!host) return;
+        const el = document.createElement('div');
+        el.className = 'toast toast-' + (type || 'info');
+        el.setAttribute('role', 'status');
+        el.textContent = msg;
+        host.appendChild(el);
+        setTimeout(() => el.remove(), 3200);
+    }
+
+    const stages = ['stage-settings', 'stage-manage', 'stage-docs'];
+
+    function fitStages() {
+        stages.forEach(id => {
+            const stage = document.getElementById(id);
+            if (!stage) return;
+            const fit = stage.parentElement;
+            const scale = Math.min(1, (fit.clientWidth - 2) / stage.offsetWidth);
+            stage.style.transform = 'scale(' + scale + ')';
+            fit.style.height = (stage.offsetHeight * scale) + 'px';
+        });
+        updateReadouts();
+    }
+
+    function updateReadouts() {
+        const w = currentWidth();
+        const pct = Math.round(Math.min(1, ($('#fit-settings').clientWidth - 2) / w) * 100);
+        const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+        set('settingsReadout',
+            '<span>窗口 <b>' + w + ' × 680</b></span><span>弹窗 <b>580 × 480</b></span>' +
+            '<span>导航 <b>136px</b></span><span>内容 <b>396 × 372</b></span><span>缩放 <b>' + pct + '%</b></span>');
+        const card = w - 368;
+        set('manageReadout',
+            '<span>窗口 <b>' + w + ' × 680</b></span><span>卡片内宽 <b>' + card + '</b></span>' +
+            '<span>表格最小宽 <b>696</b></span><span>横向滚动 <b>' + (card < 696 ? '是' : '否') + '</b></span><span>缩放 <b>' + pct + '%</b></span>');
+        set('docsReadout',
+            '<span>窗口 <b>' + w + ' × 680</b></span><span>内容内宽 <b>' + (w - 328) + '</b></span>' +
+            '<span>提示条按钮 <b>自动右对齐</b></span><span>缩放 <b>' + pct + '%</b></span>');
+    }
+
+    function currentWidth() {
+        const active = $('[data-w-btn].active');
+        return active ? parseInt(active.dataset.wBtn, 10) : 1280;
+    }
+
+    function setWidth(w) {
+        stages.forEach(id => {
+            const stage = document.getElementById(id);
+            if (!stage) return;
+            stage.style.width = w + 'px';
+            stage.dataset.w = String(w);
+        });
+        $$('[data-w-btn]').forEach(b => b.classList.toggle('active', b.dataset.wBtn === String(w)));
+        fitStages();
+    }
+
+    function setTheme(theme) {
+        stages.forEach(id => {
+            const stage = document.getElementById(id);
+            if (stage) stage.dataset.theme = theme;
+        });
+        $$('[data-theme-btn]').forEach(b => b.classList.toggle('active', b.dataset.themeBtn === theme));
+    }
+
+    $$('[data-w-btn]').forEach(btn => btn.addEventListener('click', () => setWidth(parseInt(btn.dataset.wBtn, 10))));
+    $$('[data-theme-btn]').forEach(btn => btn.addEventListener('click', () => setTheme(btn.dataset.themeBtn)));
+    window.addEventListener('resize', fitStages);
+
+    // 把「标签 + 分段按钮」包成一组，换行时不拆散
+    $$('.stage-toolbar').forEach(bar => {
+        $$('.label', bar).forEach(label => {
+            const seg = label.nextElementSibling;
+            if (!seg || !seg.classList.contains('seg')) return;
+            const wrap = document.createElement('div');
+            wrap.className = 'ctl';
+            bar.insertBefore(wrap, label);
+            wrap.appendChild(label);
+            wrap.appendChild(seg);
+        });
+    });
+
+    /* ---------------- 设置弹窗：导航 ---------------- */
+    const settingsRoot = document.getElementById('stage-settings');
+    $$('.dvm-settings-nav-item', settingsRoot).forEach(btn => {
+        btn.addEventListener('click', () => {
+            $$('.dvm-settings-nav-item', settingsRoot).forEach(b => b.classList.toggle('active', b === btn));
+            $$('.dvm-settings-pane', settingsRoot).forEach(p =>
+                p.classList.toggle('active', p.dataset.pane === btn.dataset.tab));
+        });
+    });
+
+    // 关闭后可从应用头部齿轮重新打开（真实应用同入口）
+    const gear = document.createElement('button');
+    gear.className = 'btn btn-secondary btn-sm';
+    gear.type = 'button';
+    gear.textContent = '⚙ 设置';
+    gear.title = '设置';
+    $('.app-header-right', settingsRoot).insertBefore(gear, $('.conn-badge', settingsRoot));
+    gear.addEventListener('click', () => $('#settingsOverlay').classList.add('show'));
+    $('.dvm-settings-close', settingsRoot).addEventListener('click', () => $('#settingsOverlay').classList.remove('show'));
+    $('#settingsOverlay').addEventListener('click', e => {
+        if (e.target === e.currentTarget) e.currentTarget.classList.remove('show');
+    });
+
+    /* ---------------- 设置弹窗：数据与配置 ---------------- */
+    const DIR_STATES = {
+        ok: {
+            path: '/Users/lee/Library/Application Support/DashVector-Manager',
+            source: '系统默认目录', open: true,
+            notes: []
+        },
+        missing: {
+            path: '/Users/lee/.config/dashvector-manager',
+            source: '系统默认目录', open: false,
+            notes: [{ type: 'info', text: '目录尚不存在，将在首次保存时自动创建。' }]
+        },
+        readonly: {
+            path: 'D:\\Apps\\DashVector\\data',
+            source: '环境变量 DVM_CONFIG_DIR', open: true,
+            notes: [{ type: 'err', text: '目录不可写，保存连接或 Embedding 配置会失败。请检查目录权限或改用其他目录。' }]
+        },
+        override: {
+            path: 'E:\\portable-dvm\\config',
+            source: '环境变量 DVM_CONFIG_DIR', open: true,
+            notes: [{ type: 'warn', text: '已启用便携模式，但被环境变量 DVM_CONFIG_DIR 覆盖，实际未生效；配置读写仍使用环境变量指定的目录。' }]
+        },
+        explicit: {
+            path: '/Volumes/Work/dvm-config',
+            source: '显式指定', open: true,
+            notes: [{ type: 'info', text: '配置目录由启动参数显式指定，优先级高于环境变量与便携模式。' }]
+        },
+        portable: {
+            path: 'D:\\Apps\\DashVector',
+            source: '便携模式', open: true,
+            notes: []
+        }
+    };
+
+    const MIG_STATES = {
+        migrated: {
+            badge: ['ok', '已检查'],
+            html: '<table class="dvm-mini-table"><thead><tr><th>文件名</th><th>处理结果</th></tr></thead><tbody>' +
+                '<tr><td><code>connections.json</code></td><td><span class="dvm-badge ok">已复制到配置目录</span></td></tr>' +
+                '<tr><td><code>embeddings.json</code></td><td><span class="dvm-badge warn">保留新目录文件，旧文件已备份</span></td></tr>' +
+                '</tbody></table>'
+        },
+        none: {
+            badge: ['ok', '已检查'],
+            html: '<div class="dvm-summary">本次启动已完成迁移检查，没有需要迁移的文件。</div>'
+        },
+        skip: {
+            badge: ['info', '已跳过'],
+            html: '<div class="dvm-summary">便携模式已启用，配置目录与应用目录一致，本次跳过迁移检查。</div>'
+        },
+        unchecked: {
+            badge: ['warn', '未检查'],
+            html: '<div class="dvm-note warn" style="margin:0"><span class="ic">⚠</span><span><b>本次启动未执行迁移检查。</b>因此无法判断是否存在待迁移文件。</span></div>'
+        },
+        failed: {
+            badge: ['err', '迁移失败'],
+            html: '<table class="dvm-mini-table"><thead><tr><th>文件名</th><th>处理结果</th></tr></thead><tbody>' +
+                '<tr><td><code>connections.json</code></td><td><span class="dvm-badge err">迁移失败</span></td></tr>' +
+                '<tr><td><code>embeddings.json</code></td><td><span class="dvm-badge ok">已复制到配置目录</span></td></tr>' +
+                '</tbody></table>' +
+                '<div class="dvm-note err" style="margin-bottom:0"><span class="ic">⚠</span><span>旧文件已保留在原目录，可手动复制到上方配置目录后重试。</span></div>'
+        }
+    };
+
+    const BK_STATES = {
+        normal: { count: 3, size: '620 KB', last: '2026-12-17 10:21', unknown: 0 },
+        empty: { count: 0, size: '—', last: '—', unknown: 0, empty: true },
+        unknown: { count: 3, size: '412 KB', last: '2026-12-17 10:21', unknown: 1 }
+    };
+
+    let dirState = 'ok';
+    let migState = 'migrated';
+    let bkState = 'normal';
+    let portableState = 'disabled';
+
+    function noteHtml(note) {
+        const icon = note.type === 'err' || note.type === 'warn' ? '⚠' : 'ℹ';
+        return '<div class="dvm-note ' + note.type + '"><span class="ic">' + icon + '</span><span>' + note.text + '</span></div>';
+    }
+
+    function renderDir() {
+        const s = DIR_STATES[dirState];
+        $('#dirPathText').textContent = s.path;
+        $('#dirSourceBadge').textContent = s.source;
+        $('#dirNotes').innerHTML = s.notes.map(noteHtml).join('');
+        $('#dirOpenBtn').disabled = !s.open;
+    }
+
+    function renderPortable() {
+        $('#portablePath').textContent = 'D:\\Apps\\DashVector\\portable.flag';
+        if (portableState === 'disabled') {
+            $('#portableBadge').className = 'dvm-badge';
+            $('#portableBadge').textContent = '未启用';
+            $('#portableNotes').innerHTML = '';
+            return;
+        }
+        $('#portableBadge').className = 'dvm-badge ' + (portableState === 'overridden' ? 'warn' : 'ok');
+        $('#portableBadge').textContent = '已启用';
+        $('#portableNotes').innerHTML = portableState === 'overridden'
+            ? noteHtml({ type: 'warn', text: '已启用便携模式，但被环境变量 DVM_CONFIG_DIR 覆盖，实际未生效；配置读写仍使用环境变量指定的目录。' })
+            : '';
+    }
+
+    function renderMig() {
+        const s = MIG_STATES[migState];
+        const badge = $('#migBadge');
+        badge.className = 'dvm-badge ' + s.badge[0];
+        badge.textContent = s.badge[1];
+        $('#migBody').innerHTML = s.html;
+    }
+
+    function renderBk() {
+        const s = BK_STATES[bkState];
+        $('#bkBadge').textContent = s.count + ' 个';
+        $('#bkSummary').innerHTML = s.count === 0
+            ? '共 <b>0</b> 个备份 · 合计 <b>—</b> · 最近 <b>—</b>'
+            : '共 <b>' + s.count + '</b> 个备份 · 合计 <b>' + s.size + '</b> · 最近 <b>' + s.last + '</b>';
+        $('#bkUnknown').innerHTML = s.unknown
+            ? '<div class="dvm-foot-hint" style="margin-top:2px">另有 ' + s.unknown + ' 个文件大小未知</div>'
+            : '';
+        $('#bkBody').querySelector('.dvm-summary').style.display = '';
+        const emptyLine = $('#bkBody').querySelector('.dvm-empty-line');
+        if (s.empty) {
+            if (!emptyLine) {
+                const div = document.createElement('div');
+                div.className = 'dvm-foot-hint dvm-empty-line';
+                div.textContent = '本机还没有删除备份。';
+                $('#bkUnknown').after(div);
+            }
+        } else if (emptyLine) {
+            emptyLine.remove();
+        }
+    }
+
+    function setPaneState(state) {
+        const pane = $('#paneData');
+        pane.classList.toggle('is-loading', state === 'loading');
+        pane.classList.toggle('is-error', state === 'error');
+        $$('.dvm-btn, .dvm-icon-btn', pane).forEach(b => { b.disabled = state === 'loading'; });
+        if (state !== 'loading') renderDir();   // 恢复「打开目录」等依赖状态的禁用态
+    }
+
+    function syncDirButtons() {
+        $$('[data-dir]').forEach(b => b.classList.toggle('active', b.dataset.dir === dirState));
+    }
+    function syncPortableButtons() {
+        $$('[data-portable]').forEach(b => b.classList.toggle('active', b.dataset.portable === portableState));
+    }
+
+    $$('[data-dir]').forEach(btn => btn.addEventListener('click', () => {
+        dirState = btn.dataset.dir;
+        syncDirButtons();
+        renderDir();
+        // 「便携被覆盖」同步便携组，保证两处语义一致
+        if (dirState === 'override') {
+            portableState = 'overridden';
+            syncPortableButtons();
+            renderPortable();
+        } else if (dirState === 'portable') {
+            portableState = 'enabled';
+            syncPortableButtons();
+            renderPortable();
+        } else if (portableState !== 'disabled') {
+            portableState = 'disabled';
+            syncPortableButtons();
+            renderPortable();
+        }
+    }));
+    $$('[data-portable]').forEach(btn => btn.addEventListener('click', () => {
+        portableState = btn.dataset.portable;
+        syncPortableButtons();
+        renderPortable();
+        if (portableState === 'overridden') {
+            dirState = 'override';
+            syncDirButtons();
+            renderDir();
+        } else if (portableState === 'enabled') {
+            dirState = 'portable';
+            syncDirButtons();
+            renderDir();
+        } else if (portableState === 'disabled' && dirState === 'portable') {
+            dirState = 'ok';
+            syncDirButtons();
+            renderDir();
+        }
+    }));
+    $$('[data-mig]').forEach(btn => btn.addEventListener('click', () => {
+        migState = btn.dataset.mig;
+        $$('[data-mig]').forEach(b => b.classList.toggle('active', b === btn));
+        renderMig();
+    }));
+    $$('[data-load]').forEach(btn => btn.addEventListener('click', () => {
+        $$('[data-load]').forEach(b => b.classList.toggle('active', b === btn));
+        setPaneState(btn.dataset.load);
+    }));
+    $$('[data-bk]').forEach(btn => btn.addEventListener('click', () => {
+        bkState = btn.dataset.bk;
+        $$('[data-bk]').forEach(b => b.classList.toggle('active', b === btn));
+        renderBk();
+    }));
+
+    $('#dirCopyBtn').addEventListener('click', () => toast('toast-settings', '已复制路径', 'success'));
+    $('#dirOpenBtn').addEventListener('click', () => {
+        if ($('#dirOpenBtn').disabled) return;
+        toast('toast-settings', '已在系统文件管理器中打开配置目录', 'success');
+    });
+    $('#bkOpenBtn').addEventListener('click', () => toast('toast-settings', '已在系统文件管理器中打开备份目录', 'success'));
+    $('#dirRefresh').addEventListener('click', () => {
+        setPaneState('loading');
+        setTimeout(() => {
+            $('#paneData').classList.remove('is-loading');
+            renderDir();
+        }, 900);
+    });
+    $('#dataRetry').addEventListener('click', () => {
+        setPaneState('loading');
+        setTimeout(() => {
+            $('#paneData').classList.remove('is-loading', 'is-error');
+            renderDir();
+            toast('toast-settings', '已重新读取配置与备份信息', 'success');
+        }, 900);
+    });
+
+    renderDir();
+    renderPortable();
+    renderMig();
+    renderBk();
+
+    /* ---------------- 管理页：删除备份 ---------------- */
+    let backups = [
+        {
+            file: 'dv-backup-docs_demo-20261217-1021-a1b2c3.jsonl',
+            collection: 'docs_demo', collectionExists: true,
+            count: 128, size: '412 KB', sizeBytes: 421888, time: '2026-12-17 10:21'
+        },
+        {
+            file: 'dv-backup-faq-20261216-1830-9f8e7d.jsonl',
+            collection: 'faq', collectionExists: true,
+            count: null, size: null, sizeBytes: null, time: '2026-12-16 18:30'
+        },
+        {
+            file: 'dv-backup-legacy_products-20261210-0905-77aa11.jsonl',
+            collection: 'legacy_products', collectionExists: false,
+            count: 64, size: '208 KB', sizeBytes: 212992, time: '2026-12-10 09:05'
+        }
+    ];
+
+    function renderManage() {
+        const tbody = $('#mgRows');
+        tbody.innerHTML = backups.map((b, i) => {
+            const restore = b.collectionExists
+                ? '<button class="btn btn-secondary btn-sm" type="button">恢复（可先预检）</button>'
+                : '<button class="btn btn-secondary btn-sm" type="button" disabled title="原集合 ' + b.collection + ' 不存在，无法恢复">恢复（可先预检）</button>' +
+                  '<span class="restore-note" title="原集合 ' + b.collection + ' 已不存在">原集合已不存在，无法恢复</span>';
+            return '<tr>' +
+                '<td><code style="font-size:11.5px">' + b.file + '</code></td>' +
+                '<td>' + b.collection + '</td>' +
+                '<td>' + (b.count === null ? '条数未知' : b.count) + '</td>' +
+                '<td>' + (b.sizeBytes === null ? '大小未知' : b.size) + '</td>' +
+                '<td>' + b.time + '</td>' +
+                '<td><div class="backup-actions">' + restore +
+                '<button class="btn btn-danger btn-sm" type="button" data-del="' + i + '">删除</button></div></td>' +
+                '</tr>';
+        }).join('');
+
+        const empty = backups.length === 0;
+        $('#mgEmpty').style.display = empty ? 'block' : 'none';
+        $('#mgTableWrap').style.display = empty ? 'none' : '';
+
+        const known = backups.filter(b => b.sizeBytes !== null);
+        const unknown = backups.length - known.length;
+        const totalKB = Math.round(known.reduce((sum, b) => sum + b.sizeBytes, 0) / 1024);
+        const last = backups.length ? backups[0].time : '—';
+        $('#mgSummary').innerHTML = '共 <b>' + backups.length + '</b> 个备份 · 合计 <b>' +
+            (known.length ? totalKB + ' KB' : '—') + '</b> · 最近 <b>' + last + '</b>' +
+            (unknown ? '<span class="unknown-line">另有 ' + unknown + ' 个文件大小未知</span>' : '');
+    }
+
+    let pendingDelete = null;
+    $('#mgRows').addEventListener('click', e => {
+        const btn = e.target.closest('[data-del]');
+        if (!btn) return;
+        const index = parseInt(btn.dataset.del, 10);
+        const b = backups[index];
+        pendingDelete = index;
+        $('#delBody').innerHTML =
+            '<code>' + b.file + '</code>' +
+            '<div style="margin-top:8px">条数：<b>' + (b.count === null ? '条数未知' : b.count) + '</b> · 集合：<b>' + b.collection + '</b></div>' +
+            '<div style="margin-top:2px">创建时间：' + b.time + ' · 大小：<b>' + (b.sizeBytes === null ? '大小未知' : b.size) + '</b></div>' +
+            '<div class="confirm-warn" style="margin-top:10px">删除后无法恢复；集合中已存在的文档不受影响</div>';
+        $('#delOverlay').classList.add('show');
+    });
+
+    function closeDelete() {
+        $('#delOverlay').classList.remove('show');
+        pendingDelete = null;
+    }
+    $('#delCancel').addEventListener('click', closeDelete);
+    $('#delOverlay').addEventListener('click', e => {
+        if (e.target === e.currentTarget) closeDelete();
+    });
+    $('#delOk').addEventListener('click', () => {
+        if (pendingDelete === null) return;
+        const removed = backups[pendingDelete];
+        backups.splice(pendingDelete, 1);
+        closeDelete();
+        renderManage();
+        toast('toast-manage', '已删除备份：' + removed.file, 'success');
+    });
+    $('#mgRefresh').addEventListener('click', () => {
+        renderManage();
+        toast('toast-manage', '备份列表已刷新', 'info');
+    });
+    renderManage();
+
+    /* ---------------- 文档页：按 ID 取回 ---------------- */
+    const parseIds = raw => Array.from(new Set(
+        String(raw || '').split(/[\s,，;；]+/).map(s => s.trim()).filter(Boolean)
+    ));
+    let missingIds = ['doc-0108', 'doc-0142', 'doc-0311'];
+
+    $('#fetchBtn').addEventListener('click', () => {
+        const ids = parseIds($('#idsInput').value);
+        if (!ids.length) {
+            toast('toast-docs', '请先粘贴要取回的文档 ID', 'error');
+            return;
+        }
+        // 超限：去重后判断，先 return，不写 loading、不发请求
+        if (ids.length > 200) {
+            toast('toast-docs', '单次最多取回 200 个 ID，当前 ' + ids.length + ' 个，请分批粘贴', 'error');
+            return;
+        }
+        const btn = $('#fetchBtn');
+        btn.disabled = true;
+        btn.textContent = '取回中…';
+        setTimeout(() => {
+            btn.disabled = false;
+            btn.textContent = '按 ID 取回';
+            toast('toast-docs', '已按 ID 取回 5 条文档', 'success');
+        }, 600);
+    });
+
+    $('#paste240').addEventListener('click', () => {
+        const ids = [];
+        for (let i = 1; i <= 240; i++) ids.push('doc-' + String(i).padStart(4, '0'));
+        $('#idsInput').value = ids.join(', ');
+        $('#fetchBtn').click();
+    });
+
+    $('#simulateNf').addEventListener('click', () => {
+        missingIds = ['doc-0108', 'doc-0142', 'doc-0311'];
+        $('#idsInput').value = 'doc-0001, doc-0002, doc-0003, doc-0004, doc-0005, doc-0108, doc-0142, doc-0311';
+        $('#nfCount').textContent = String(missingIds.length);
+        $('#nfList').innerHTML = missingIds.map(id => '<code>' + id + '</code>').join('、');
+        $('#nfCopyBtn').textContent = '复制未找到的 ID (' + missingIds.length + ')';
+        toast('toast-docs', '已取回 5 条；3 个 ID 未找到（not_found）', 'info');
+    });
+
+    $('#nfCopyBtn').addEventListener('click', () => {
+        const n = missingIds.length;
+        if ($('#copyFail').checked) {
+            toast('toast-docs', '复制失败，请手动选择提示条中的 ID', 'error');
+            return;
+        }
+        toast('toast-docs', '已复制 ' + n + ' 个未找到的 ID', 'success');
+    });
+
+    /* ---------------- 初始化 ---------------- */
+    setWidth(1280);
+    setTheme('light');
+    fitStages();
+})();
+</script>
+</body>
+</html>
