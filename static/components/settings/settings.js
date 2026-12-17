@@ -141,6 +141,7 @@ window.DVMSettings = (function () {
                 <div class="dvm-settings-body">
                     <div class="dvm-settings-nav">
                         <button class="dvm-settings-nav-item active" data-tab="appearance">◑ 外观</button>
+                        <button class="dvm-settings-nav-item" data-tab="data">🗂 数据与配置</button>
                         <button class="dvm-settings-nav-item" data-tab="about">ⓘ 关于</button>
                     </div>
                     <div class="dvm-settings-content">
@@ -162,6 +163,85 @@ window.DVMSettings = (function () {
                                     <span class="dvm-theme-option-name">暗色模式</span>
                                     <span class="dvm-theme-option-desc">深色界面配色</span>
                                 </button>
+                            </div>
+                        </div>
+                        <div class="dvm-settings-pane" data-pane="data" id="dvmDataPane">
+                            <div class="dvm-groups">
+                                <div class="dvm-group">
+                                    <div class="dvm-group-head">
+                                        <span class="dvm-group-title">配置目录</span>
+                                        <button class="dvm-icon-btn" type="button" id="dvmDirRefresh">↻ 刷新</button>
+                                    </div>
+                                    <div class="dvm-group-body">
+                                        <div class="dvm-path"><code id="dvmDirPath">读取中…</code></div>
+                                        <div class="dvm-meta-line">来源：<span class="dvm-badge" id="dvmDirSource">读取中…</span></div>
+                                        <div id="dvmDirNotes"></div>
+                                        <div class="dvm-actions">
+                                            <button class="dvm-btn dvm-btn-secondary dvm-btn-sm" type="button" id="dvmDirCopy">复制路径</button>
+                                            <button class="dvm-btn dvm-btn-secondary dvm-btn-sm" type="button" id="dvmDirOpen">打开目录</button>
+                                        </div>
+                                    </div>
+                                    <div class="dvm-loading"><span class="dvm-spinner-mini"></span> 读取中…</div>
+                                </div>
+
+                                <div class="dvm-group">
+                                    <div class="dvm-group-head">
+                                        <span class="dvm-group-title">配置文件</span>
+                                        <span class="dvm-badge">仅元信息</span>
+                                    </div>
+                                    <div class="dvm-group-body" id="dvmFileList"></div>
+                                    <div class="dvm-loading"><span class="dvm-spinner-mini"></span> 读取中…</div>
+                                </div>
+
+                                <div class="dvm-group">
+                                    <div class="dvm-group-head">
+                                        <span class="dvm-group-title">便携模式</span>
+                                        <span class="dvm-badge" id="dvmPortableBadge">读取中…</span>
+                                    </div>
+                                    <div class="dvm-group-body">
+                                        <div class="dvm-path"><code id="dvmPortablePath">读取中…</code></div>
+                                        <div class="dvm-foot-hint">在应用根目录放置空文件 <code>portable.flag</code> 后，配置读写切换到应用目录；删除该文件后回到系统默认目录。切换只影响之后的读写，不会自动搬迁已有文件。</div>
+                                        <div id="dvmPortableNotes"></div>
+                                    </div>
+                                    <div class="dvm-loading"><span class="dvm-spinner-mini"></span> 读取中…</div>
+                                </div>
+
+                                <div class="dvm-group">
+                                    <div class="dvm-group-head">
+                                        <span class="dvm-group-title">最近一次配置迁移</span>
+                                        <span class="dvm-badge" id="dvmMigBadge">读取中…</span>
+                                    </div>
+                                    <div class="dvm-group-body">
+                                        <div id="dvmMigBody"></div>
+                                        <div class="dvm-foot-hint">旧文件已重命名为 <code>*.bak</code> 保留在原目录，不会被删除。</div>
+                                    </div>
+                                    <div class="dvm-loading"><span class="dvm-spinner-mini"></span> 读取中…</div>
+                                </div>
+
+                                <div class="dvm-group">
+                                    <div class="dvm-group-head">
+                                        <span class="dvm-group-title">本机删除备份</span>
+                                        <span class="dvm-badge" id="dvmBkBadge">读取中…</span>
+                                    </div>
+                                    <div class="dvm-group-body">
+                                        <div class="dvm-summary" id="dvmBkSummary">读取中…</div>
+                                        <div id="dvmBkUnknown"></div>
+                                        <div id="dvmBkEmpty"></div>
+                                        <div class="dvm-actions">
+                                            <button class="dvm-btn dvm-btn-secondary dvm-btn-sm" type="button" id="dvmBkOpen">打开备份目录</button>
+                                        </div>
+                                        <div class="dvm-foot-hint">单条删除请到『管理 → 删除备份』操作。</div>
+                                    </div>
+                                    <div class="dvm-loading"><span class="dvm-spinner-mini"></span> 读取中…</div>
+                                </div>
+                            </div>
+
+                            <div class="dvm-error-block" id="dvmDataError">
+                                <div class="dvm-error-title">读取配置与备份信息失败</div>
+                                <div id="dvmDataErrorText"></div>
+                                <div class="dvm-actions">
+                                    <button class="dvm-btn dvm-btn-secondary dvm-btn-sm" type="button" id="dvmDataRetry">重试</button>
+                                </div>
                             </div>
                         </div>
                         <div class="dvm-settings-pane" data-pane="about">
@@ -199,6 +279,13 @@ window.DVMSettings = (function () {
         // 检查更新
         root.querySelector('.dvm-check-btn').onclick = checkUpdate;
 
+        // 数据与配置
+        root.querySelector('#dvmDirRefresh').onclick = loadDataConfig;
+        root.querySelector('#dvmDataRetry').onclick = loadDataConfig;
+        root.querySelector('#dvmDirCopy').onclick = copyConfigPath;
+        root.querySelector('#dvmDirOpen').onclick = () => openConfigDir('config');
+        root.querySelector('#dvmBkOpen').onclick = () => openConfigDir('backups');
+
         // 外部链接
         root.querySelectorAll('.dvm-link-item').forEach(btn =>
             btn.onclick = () => openExternalLink(btn));
@@ -210,6 +297,8 @@ window.DVMSettings = (function () {
             b.classList.toggle('active', b.dataset.tab === tab));
         root.querySelectorAll('.dvm-settings-pane').forEach(p =>
             p.classList.toggle('active', p.dataset.pane === tab));
+        // 每次进入「数据与配置」都重新请求，不做前端缓存
+        if (tab === 'data') loadDataConfig();
     }
 
     function renderThemeCards() {
@@ -283,6 +372,259 @@ window.DVMSettings = (function () {
         } finally {
             btn.disabled = false;
             label.innerHTML = original;
+        }
+    }
+
+    /* ---------------- 数据与配置页 ---------------- */
+    let dataInfo = null;
+    let dataRequestSeq = 0;
+
+    function escData(value) {
+        return String(value === null || value === undefined ? '' : value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    /** 与设置页共用的字节格式：<1KB 显示 N B，<1MB 显示 N.N KB，其余 N.N MB */
+    function formatDataBytes(bytes) {
+        if (bytes === null || bytes === undefined || bytes === '') return '—';
+        const value = Number(bytes);
+        if (!Number.isFinite(value) || value < 0) return '—';
+        if (value < 1024) return `${Math.round(value)} B`;
+        if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+        return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    function formatDataTime(value) {
+        if (!value) return '—';
+        return String(value).replace('T', ' ').replace(/([+-]\d\d:\d\d|Z)$/, '');
+    }
+
+    function dataNoteHtml(type, text) {
+        const icon = type === 'err' || type === 'warn' ? '⚠' : 'ℹ';
+        return `<div class="dvm-note ${type}"><span class="ic">${icon}</span><span>${text}</span></div>`;
+    }
+
+    function setDataLoading(loading) {
+        const pane = root.querySelector('#dvmDataPane');
+        pane.classList.toggle('is-loading', loading);
+        if (loading) pane.classList.remove('is-error');
+        pane.querySelectorAll('button').forEach(btn => { btn.disabled = loading; });
+    }
+
+    function showDataError(message) {
+        const pane = root.querySelector('#dvmDataPane');
+        pane.classList.remove('is-loading');
+        pane.classList.add('is-error');
+        pane.querySelectorAll('button').forEach(btn => { btn.disabled = false; });
+        root.querySelector('#dvmDataErrorText').textContent = `无法读取配置信息：${message}`;
+    }
+
+    function renderDirGroup(data) {
+        const directory = data.directory || '';
+        root.querySelector('#dvmDirPath').textContent = directory || '—';
+        root.querySelector('#dvmDirSource').textContent = data.source_label || '来源未知';
+
+        const notes = [];
+        if (!data.directory_exists) {
+            notes.push(dataNoteHtml('warn', '目录尚未创建，将在首次保存连接或写入备份时自动创建。'));
+        } else if (!data.writable) {
+            notes.push(dataNoteHtml('err', '当前目录不可写，保存连接和写入备份会失败。'));
+        }
+        const portable = data.portable || {};
+        if (portable.exists && portable.shadowed_by) {
+            const text = portable.shadowed_by === 'override'
+                ? '已检测到 portable.flag，但当前被显式指定的目录覆盖，未生效。'
+                : '已检测到 portable.flag，但当前被环境变量 DVM_CONFIG_DIR 覆盖，未生效。';
+            notes.push(dataNoteHtml('warn', text));
+        }
+        root.querySelector('#dvmDirNotes').innerHTML = notes.join('');
+        root.querySelector('#dvmDirOpen').disabled = !data.directory_exists;
+    }
+
+    function renderFileGroup(data) {
+        const files = Array.isArray(data.files) ? data.files : [];
+        const html = files.map(file => {
+            let badge = '未创建';
+            let badgeClass = '';
+            if (file.exists && !file.readable) {
+                badge = '无法读取';
+                badgeClass = 'err';
+            } else if (file.exists) {
+                badge = '已存在';
+                badgeClass = 'ok';
+            }
+            const showMeta = file.exists && file.readable;
+            const sizeText = showMeta ? formatDataBytes(file.size) : '—';
+            const timeText = showMeta ? formatDataTime(file.modified_at) : '—';
+            return `<div class="dvm-file-row">
+                <div class="dvm-file-name"><code>${escData(file.name)}</code><span class="dvm-badge ${badgeClass}">${badge}</span></div>
+                <div class="dvm-file-meta">${sizeText} · ${timeText}</div>
+            </div>`;
+        }).join('');
+        root.querySelector('#dvmFileList').innerHTML = html
+            + '<div class="dvm-note warn">连接与 Embedding 凭据以明文保存在此目录，请勿提交到版本库或对外共享。</div>'
+            + '<div class="dvm-foot-hint">这里只读取文件名、大小与修改时间，不读取也不展示文件内容。</div>';
+    }
+
+    function renderPortableGroup(data) {
+        const portable = data.portable || {};
+        root.querySelector('#dvmPortablePath').textContent = portable.path || '—';
+        const badge = root.querySelector('#dvmPortableBadge');
+        badge.textContent = portable.exists ? '已启用' : '未启用';
+        badge.className = 'dvm-badge ' + (portable.exists
+            ? (portable.shadowed_by ? 'warn' : 'ok')
+            : '');
+        const notes = [];
+        if (portable.exists && portable.shadowed_by) {
+            notes.push(dataNoteHtml('warn', portable.shadowed_by === 'override'
+                ? '已启用便携模式，但被显式指定的目录覆盖，实际未生效。'
+                : '已启用便携模式，但被环境变量 DVM_CONFIG_DIR 覆盖，实际未生效。'));
+        }
+        notes.push(`<div class="dvm-foot-hint">当前解析到的配置目录：<code>${escData(data.directory || '')}</code></div>`);
+        root.querySelector('#dvmPortableNotes').innerHTML = notes.join('');
+    }
+
+    function renderMigrationGroup(data) {
+        const migration = data.migration || {};
+        const badge = root.querySelector('#dvmMigBadge');
+        const body = root.querySelector('#dvmMigBody');
+        const items = Array.isArray(migration.items) ? migration.items : [];
+
+        if (migration.error) {
+            badge.className = 'dvm-badge err';
+            badge.textContent = '迁移失败';
+            body.innerHTML = dataNoteHtml('err', `迁移检查失败：${escData(migration.error)}`)
+                + `<div class="dvm-foot-hint">配置目录：<code>${escData(data.directory || '')}</code></div>`;
+            return;
+        }
+        if (!migration.checked) {
+            badge.className = 'dvm-badge warn';
+            badge.textContent = '未检查';
+            body.innerHTML = dataNoteHtml('warn', '本次启动未执行迁移检查（服务以嵌入方式启动）。');
+            return;
+        }
+        if (migration.portable_skipped) {
+            badge.className = 'dvm-badge info';
+            badge.textContent = '已跳过';
+            body.innerHTML = '<div class="dvm-summary">当前为便携模式，新旧目录相同，已跳过迁移。</div>';
+            return;
+        }
+        badge.className = 'dvm-badge ok';
+        badge.textContent = '已检查';
+        if (!items.length) {
+            body.innerHTML = '<div class="dvm-summary">本次启动未发现需要迁移的旧配置（应用目录中没有 connections.json / embeddings.json）。</div>';
+            return;
+        }
+        const rows = items.map(item => {
+            const action = item.action === 'kept_new'
+                ? ['保留新目录文件，旧文件已备份', 'warn']
+                : ['已复制到配置目录', 'ok'];
+            return `<tr><td><code>${escData(item.file)}</code></td><td><span class="dvm-badge ${action[1]}">${action[0]}</span></td></tr>`;
+        }).join('');
+        body.innerHTML = `<table class="dvm-mini-table"><thead><tr><th>文件名</th><th>处理结果</th></tr></thead><tbody>${rows}</tbody></table>`
+            + (migration.legacy_dir
+                ? `<div class="dvm-foot-hint">旧文件已重命名为 <code>*.bak</code> 保留在原目录：<code>${escData(migration.legacy_dir)}</code>，不会被删除。</div>`
+                : '');
+    }
+
+    function renderBackupGroup(data) {
+        const backups = data.backups || {};
+        const count = Number(backups.count) || 0;
+        const unknown = Number(backups.unknown_size_count) || 0;
+        const badge = root.querySelector('#dvmBkBadge');
+        badge.textContent = `${count} 个`;
+        const summary = root.querySelector('#dvmBkSummary');
+        const unknownEl = root.querySelector('#dvmBkUnknown');
+        const emptyEl = root.querySelector('#dvmBkEmpty');
+
+        if (count === 0) {
+            summary.innerHTML = '共 <b>0</b> 个备份';
+            emptyEl.innerHTML = '<div class="dvm-foot-hint">还没有删除备份。删除文档时会先把完整文档写入此目录。</div>';
+        } else {
+            const totalText = `合计 <b>${formatDataBytes(backups.total_size)}</b>`
+                + (unknown ? `（另有 ${unknown} 个文件大小未知）` : '');
+            summary.innerHTML = `共 <b>${count}</b> 个备份 · ${totalText} · 最近 ${formatDataTime(backups.latest_created_at)}`;
+            emptyEl.innerHTML = '';
+        }
+        unknownEl.innerHTML = unknown && count > 0
+            ? `<div class="dvm-foot-hint">另有 ${unknown} 个文件大小未知，未计入合计。</div>`
+            : '';
+        if (!backups.exists) {
+            unknownEl.innerHTML += '<div class="dvm-foot-hint">备份目录尚未创建</div>';
+        }
+        root.querySelector('#dvmBkOpen').disabled = !backups.exists;
+    }
+
+    function renderDataInfo(data) {
+        dataInfo = data;
+        renderDirGroup(data);
+        renderFileGroup(data);
+        renderPortableGroup(data);
+        renderMigrationGroup(data);
+        renderBackupGroup(data);
+    }
+
+    async function loadDataConfig() {
+        const seq = ++dataRequestSeq;
+        setDataLoading(true);
+        try {
+            const data = await opts.api.get('/api/config/info');
+            if (seq !== dataRequestSeq) return;
+            setDataLoading(false);
+            renderDataInfo(data);
+        } catch (e) {
+            if (seq !== dataRequestSeq) return;
+            dataInfo = null;
+            showDataError(e.message || String(e));
+        }
+    }
+
+    async function writeClipboard(text) {
+        try {
+            if (navigator.clipboard && window.isSecureContext) {
+                await navigator.clipboard.writeText(text);
+                return true;
+            }
+            const area = document.createElement('textarea');
+            area.value = text;
+            area.style.position = 'fixed';
+            area.style.opacity = '0';
+            document.body.appendChild(area);
+            area.select();
+            const ok = document.execCommand('copy');
+            area.remove();
+            return ok !== false;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    async function copyConfigPath() {
+        const path = (dataInfo && dataInfo.directory) || '';
+        if (!path) {
+            safeCall(opts.toast, '配置目录路径尚未读取完成', 'error');
+            return;
+        }
+        const ok = await writeClipboard(path);
+        if (ok) safeCall(opts.toast, '已复制配置目录路径', 'success');
+        else safeCall(opts.toast, '复制失败，请手动选择配置目录路径', 'error');
+    }
+
+    async function openConfigDir(target) {
+        const path = target === 'backups'
+            ? ((dataInfo && dataInfo.backups && dataInfo.backups.directory) || '')
+            : ((dataInfo && dataInfo.directory) || '');
+        try {
+            await opts.api.post('/api/config/open_dir', { target });
+            safeCall(opts.toast, '已在文件管理器中打开', 'success');
+        } catch (e) {
+            const message = e.message || String(e);
+            const hint = path && !message.includes(path) ? `；请手动打开 ${path}` : '';
+            safeCall(opts.toast, `${message}${hint}`, 'error');
         }
     }
 

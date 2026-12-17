@@ -50,6 +50,30 @@
 - **自动更新仅支持 Windows。** macOS 产物是 `.app` 压缩包：请退出应用后手动替换 `.app`，再重新打开。
 - 更新包暂存在可执行文件同目录，替换前会再次复验；新版本健康启动前，旧版本会保留为 `.old` 备份。
 
+## 配置文件位置
+
+连接与 Embedding 凭据默认不存放在安装目录，而是按平台存放：
+
+| 平台 | 默认目录 |
+| --- | --- |
+| Windows | `%APPDATA%\DashVector-Manager\`（如 `C:\Users\<用户名>\AppData\Roaming\DashVector-Manager\`） |
+| macOS | `~/Library/Application Support/DashVector-Manager/` |
+| Linux | `$XDG_CONFIG_HOME/dashvector-manager/`，未设置时为 `~/.config/dashvector-manager/` |
+
+目录内文件：
+
+- `connections.json` - 已保存的 DashVector 连接（含 API Key）
+- `embeddings.json` - 已保存的 Embedding 模型（含 API Key）
+- `backups/` - 删除文档前写入的完整文档备份
+
+**便携模式**：在应用根目录（打包后为 exe 所在目录，源码运行为 `app.py` 所在目录）放置空文件 `portable.flag`，配置读写会切换到应用目录；删除该文件后回到系统默认目录。
+
+优先级（从高到低）：`DVM_CONFIG_DIR` 环境变量 > `portable.flag` > 系统默认目录。「设置 → 数据与配置」会显示实际生效的目录与来源。
+
+首次启动时，旧位置（应用目录）中的配置文件会复制到新目录，旧文件重命名为 `*.bak` 保留在原目录，不会被静默删除。
+
+> 这些文件包含明文凭据，请不要提交到版本库或对外共享。
+
 ## 技术栈
 
 - 后端: Python 3.13 + Flask 3.1 + dashvector SDK 1.0.23 + numpy

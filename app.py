@@ -796,27 +796,44 @@ def get_platform_config_dir(system=None, env=None):
     return os.path.join(base, LINUX_APP_DIR_NAME)
 
 
-def get_config_dir(root=None):
+CONFIG_SOURCE_LABELS = {
+    'override': '显式指定（嵌入/测试）',
+    'env': '环境变量 DVM_CONFIG_DIR',
+    'portable': '便携模式（应用目录）',
+    'platform': '系统默认目录',
+}
+
+
+def describe_config_dir(root=None):
     """
-    解析配置文件所在目录，优先级从高到低：
-      1. 显式注入的 root（测试 / 调用方指定）
-      2. 环境变量 DVM_CONFIG_DIR 指定的目录（便携部署到 U 盘等场景）
-      3. 应用根目录存在 portable.flag（沿用旧的 exe/项目目录逻辑）
-      4. 系统标准配置目录
+    解析配置目录并同时给出来源，优先级与 get_config_dir() 完全一致：
+      1. 显式注入的 root（测试 / 调用方指定）→ override
+      2. 环境变量 DVM_CONFIG_DIR              → env
+      3. 应用根目录存在 portable.flag         → portable
+      4. 系统标准配置目录                      → platform
+
+    返回 (directory, source)。所有路径与来源判断只在这里做一次，
+    get_config_dir() 直接复用，避免两处逻辑漂移。
     """
     if root is None:
         root = CONFIG_DIR_OVERRIDE
     if root:
-        return os.path.abspath(os.path.expanduser(str(root)))
+        return os.path.abspath(os.path.expanduser(str(root))), 'override'
 
     env_dir = (os.environ.get(CONFIG_DIR_ENV) or '').strip()
     if env_dir:
-        return os.path.abspath(os.path.expanduser(os.path.expandvars(env_dir)))
+        directory = os.path.abspath(os.path.expanduser(os.path.expandvars(env_dir)))
+        return directory, 'env'
 
     if is_portable_mode():
-        return get_base_dir()
+        return get_base_dir(), 'portable'
 
-    return os.path.abspath(get_platform_config_dir())
+    return os.path.abspath(get_platform_config_dir()), 'platform'
+
+
+def get_config_dir(root=None):
+    """配置文件所在目录（路径与优先级见 describe_config_dir）"""
+    return describe_config_dir(root)[0]
 
 
 def get_config_file(name, root=None):
@@ -906,6 +923,52 @@ def migrate_legacy_config(target_dir=None, legacy_dir=None):
     if migrated:
         detail = '；'.join(f'{name}（{action}，旧文件已备份）' for name, action in migrated)
         logger.info('配置迁移 %s → %s：%s', legacy, target, detail)
+    return migrated
+
+
+# 本次进程的迁移检查结果：只在 init_config_storage() 里采集一次。
+# checked=False 表示进程不是经 app.py 启动流程初始化（如嵌入/测试），
+# 此时设置页必须显示"未执行迁移检查"，不能伪造成"没有迁移"。
+MIGRATION_STATE = {
+    'checked': False,
+    'at': None,
+    'legacy_dir': None,
+    'target_dir': None,
+    'portable_skipped': False,
+    'items': [],
+    'error': None,
+}
+
+
+def record_migration_state(target_dir=None, legacy_dir=None):
+    """
+    执行一次迁移检查并把结果写入进程级 MIGRATION_STATE。
+    返回 migrate_legacy_config() 的原始结果（中文处理方式不变）。
+    """
+    target = get_config_dir(target_dir)
+    legacy = os.path.abspath(get_base_dir() if legacy_dir is None else legacy_dir)
+    portable_skipped = os.path.normcase(target) == os.path.normcase(legacy)
+    MIGRATION_STATE.update({
+        'checked': True,
+        'at': _now_iso(),
+        'legacy_dir': legacy,
+        'target_dir': target,
+        'portable_skipped': portable_skipped,
+        'items': [],
+        'error': None,
+    })
+    try:
+        migrated = migrate_legacy_config(target, legacy)
+    except Exception as exc:  # noqa: BLE001 - 迁移失败必须如实展示给用户
+        MIGRATION_STATE['error'] = str(exc)
+        return []
+    MIGRATION_STATE['items'] = [
+        {
+            'file': name,
+            'action': 'copied' if action == '已复制' else 'kept_new',
+        }
+        for name, action in migrated
+    ]
     return migrated
 
 
@@ -2396,6 +2459,16 @@ def build_export_bundle(docs, meta, include_vector=False, fmt='jsonl',
         raise ValueError('docs 中存在无法序列化的条目')
 
     meta = meta if isinstance(meta, dict) else {}
+    source = meta.get('source')
+    if source not in ('documents', 'search'):
+        source = None
+    requested = meta.get('requested')
+    requested_count = len(requested) if isinstance(requested, list) else 0
+    not_found_raw = meta.get('not_found')
+    not_found = [
+        item for item in not_found_raw
+        if isinstance(item, str)
+    ] if isinstance(not_found_raw, list) else []
     manifest = {
         'collection': collection_name or meta.get('collection'),
         'topk': meta.get('topk'),
@@ -2407,6 +2480,10 @@ def build_export_bundle(docs, meta, include_vector=False, fmt='jsonl',
         'exported_at': exported_at or datetime.now().astimezone().isoformat(timespec='seconds'),
         'include_vector': bool(include_vector),
         'format': fmt,
+        'source': source,
+        'requested_count': requested_count,
+        'not_found_count': len(not_found),
+        'not_found': not_found,
     }
 
     payload = ''.join(
@@ -4485,28 +4562,221 @@ def list_delete_backups(collection_name=None):
             count = _count_backup_lines(path)
 
         created_at = meta.get('created_at')
-        if not isinstance(created_at, str) or not created_at:
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            mtime = None
+        if (not isinstance(created_at, str) or not created_at) and mtime is not None:
             created_at = datetime.fromtimestamp(
-                os.path.getmtime(path)
+                mtime
             ).astimezone().isoformat(timespec='seconds')
 
         try:
             size = os.path.getsize(path)
         except OSError:
+            # 单个文件 stat 失败不能拖垮整个列表/配置页：大小按未知处理
             size = None
         items.append({
             'filename': name,
             'collection': collection,
             'count': count,
-            'created_at': created_at,
+            'created_at': created_at if isinstance(created_at, str) and created_at else None,
             'size': size,
-            '_mtime': os.path.getmtime(path),
+            '_mtime': mtime if mtime is not None else 0,
         })
 
     items.sort(key=lambda item: item['_mtime'], reverse=True)
     for item in items:
         item.pop('_mtime', None)
     return items
+
+
+def summarize_delete_backups(items):
+    """
+    备份汇总：只累计已知大小的 .jsonl 本体（list_delete_backups 已排除 .json 元信息），
+    大小未知的文件单独计数，不能按 0 或猜测值计入总大小。
+    """
+    items = items or []
+    total_size = 0
+    unknown_size_count = 0
+    latest_created_at = None
+    for item in items:
+        size = item.get('size')
+        if isinstance(size, int) and not isinstance(size, bool) and size >= 0:
+            total_size += size
+        else:
+            unknown_size_count += 1
+        if item.get('created_at') and (
+            latest_created_at is None or item.get('created_at') > latest_created_at
+        ):
+            latest_created_at = item.get('created_at')
+    return {
+        'count': len(items),
+        'total_size': total_size,
+        'unknown_size_count': unknown_size_count,
+        'latest_created_at': latest_created_at,
+    }
+
+
+# ------------------------------------------------------------
+#  配置可见性：只读元信息 / 打开目录
+# ------------------------------------------------------------
+
+def _file_metadata(path):
+    """读取单个配置文件的只读元信息；不存在或 stat 失败时不读取内容。"""
+    exists = os.path.isfile(path)
+    readable = bool(exists and os.access(path, os.R_OK))
+    size = None
+    modified_at = None
+    if exists:
+        try:
+            stat = os.stat(path)
+            size = stat.st_size
+            modified_at = datetime.fromtimestamp(
+                stat.st_mtime
+            ).astimezone().isoformat(timespec='seconds')
+        except OSError:
+            size = None
+            modified_at = None
+    return {
+        'name': os.path.basename(path),
+        'path': path,
+        'exists': bool(exists),
+        'readable': readable,
+        'size': size,
+        'modified_at': modified_at,
+    }
+
+
+def build_config_info():
+    """
+    汇总设置页所需的全部只读信息。
+    路径来源复用 describe_config_dir()，备份汇总复用 list_delete_backups()，
+    不在这里重新拼路径或复制优先级判断，也不读取任何配置文件内容。
+    """
+    directory, source = describe_config_dir()
+    base_dir = get_base_dir()
+    env_value = (os.environ.get(CONFIG_DIR_ENV) or '').strip()
+    env_set = bool(env_value)
+    portable_path = os.path.join(base_dir, PORTABLE_FLAG_NAME)
+    portable_exists = os.path.isfile(portable_path)
+    portable_effective = source == 'portable'
+    shadowed_by = None
+    if portable_exists and not portable_effective:
+        if source == 'env':
+            shadowed_by = 'env'
+        elif source == 'override':
+            shadowed_by = 'override'
+
+    directory_exists = os.path.isdir(directory)
+    writable = bool(directory_exists and os.access(directory, os.W_OK))
+    backups_dir = get_backups_dir()
+    backups = list_delete_backups()
+
+    migration = {
+        'checked': bool(MIGRATION_STATE.get('checked')),
+        'at': MIGRATION_STATE.get('at'),
+        'legacy_dir': MIGRATION_STATE.get('legacy_dir'),
+        'target_dir': MIGRATION_STATE.get('target_dir'),
+        'portable_skipped': bool(MIGRATION_STATE.get('portable_skipped')),
+        'items': [dict(item) for item in (MIGRATION_STATE.get('items') or [])],
+        'error': MIGRATION_STATE.get('error'),
+    }
+
+    return {
+        'directory': directory,
+        'source': source,
+        'source_label': CONFIG_SOURCE_LABELS.get(source, '来源未知'),
+        'platform': platform.system(),
+        'app_root': base_dir,
+        'override': CONFIG_DIR_OVERRIDE is not None,
+        'env': {
+            'name': CONFIG_DIR_ENV,
+            'set': env_set,
+            'value': env_value or None,
+        },
+        'portable': {
+            'flag_name': PORTABLE_FLAG_NAME,
+            'path': portable_path,
+            'exists': portable_exists,
+            'effective': portable_effective,
+            'shadowed_by': shadowed_by,
+        },
+        'directory_exists': directory_exists,
+        'writable': writable,
+        'files': [_file_metadata(os.path.join(directory, name)) for name in CONFIG_FILE_NAMES],
+        'backups': {
+            'directory': backups_dir,
+            'exists': os.path.isdir(backups_dir),
+            **summarize_delete_backups(backups),
+        },
+        'migration': migration,
+    }
+
+
+@app.route('/api/config/info')
+def config_info_route():
+    """设置 → 数据与配置：配置目录、文件元信息、便携模式、迁移结果与备份汇总。"""
+    try:
+        return safe_jsonify(build_config_info())
+    except Exception as exc:  # noqa: BLE001 - 汇总整体失败时返回可读错误
+        traceback.print_exc()
+        return jsonify({'error': f'读取配置信息失败：{exc}'}), 500
+
+
+OPEN_DIR_TARGETS = ('config', 'backups', 'app')
+
+
+def resolve_open_dir_target(target):
+    """把枚举目标解析为服务端路径（不接受客户端传入路径）。"""
+    if target == 'config':
+        return get_config_dir()
+    if target == 'backups':
+        return get_backups_dir()
+    if target == 'app':
+        return get_base_dir()
+    raise ValueError(target)
+
+
+def _launch_directory(path):
+    """用系统文件管理器打开目录；不用 shell=True，路径完全由服务端解析。"""
+    system = platform.system()
+    if system == 'Windows':
+        os.startfile(path)  # type: ignore[attr-defined]
+        return
+    command = ['open', path] if system == 'Darwin' else ['xdg-open', path]
+    subprocess.run(
+        command,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
+        timeout=10,
+    )
+
+
+@app.route('/api/config/open_dir', methods=['POST'])
+@require_local_request
+def open_config_dir_route():
+    """在系统文件管理器中打开配置目录 / 备份目录 / 应用目录。"""
+    data = request.get_json(silent=True) or {}
+    target = data.get('target') or 'config'
+    if target not in OPEN_DIR_TARGETS:
+        return jsonify({'error': f'不支持的目录类型：{target}'}), 400
+
+    directory = resolve_open_dir_target(target)
+    if target in ('config', 'backups') and not os.path.isdir(directory):
+        return jsonify({
+            'error': f'目录不存在：{directory}，请先完成一次保存或删除操作',
+        }), 400
+
+    try:
+        _launch_directory(directory)
+    except Exception as exc:  # noqa: BLE001 - 启动器缺失/失败都回传真实路径
+        return jsonify({
+            'error': f'无法打开目录：{exc}；请手动打开 {directory}',
+        }), 500
+
+    return jsonify({'ok': True, 'target': target, 'directory': directory})
 
 
 def _resolve_backup_file(filename):
@@ -4621,14 +4891,57 @@ def plan_restore(docs, existing_ids, dimension, on_conflict='fail'):
 def list_backups_route():
     """列出本机删除备份（可按 collection 过滤）。"""
     collection = (request.args.get('collection') or '').strip() or None
+    items = list_delete_backups(collection)
     return safe_jsonify({
-        'backups': list_delete_backups(collection),
+        'backups': items,
         'directory': get_backups_dir(),
         'batch_size': IMPORT_BATCH_SIZE,
+        'summary': summarize_delete_backups(items),
     })
 
 
-@app.route('/api/backups/<filename>/restore', methods=['POST'])
+@app.route('/api/backups/<path:filename>', methods=['DELETE'])
+@require_local_request
+def delete_backup_route(filename):
+    """
+    删除单条本机备份（立即永久删除，不提供批量/回收站）。
+    主文件 .jsonl 删除成功后，同名 .json 元信息存在则一并删除。
+    """
+    try:
+        path = _resolve_backup_file(filename)
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+
+    try:
+        freed_bytes = os.path.getsize(path)
+    except OSError:
+        freed_bytes = None
+
+    meta_path = _backup_meta_path(path)
+    meta_exists = os.path.isfile(meta_path)
+    try:
+        os.remove(path)
+    except OSError as exc:
+        return jsonify({'error': f'删除备份失败：{exc}'}), 500
+
+    meta_removed = True
+    if meta_exists:
+        try:
+            os.remove(meta_path)
+        except OSError:
+            meta_removed = False
+
+    summary = summarize_delete_backups(list_delete_backups())
+    return safe_jsonify({
+        'deleted': os.path.basename(path),
+        'freed_bytes': freed_bytes,
+        'remaining': summary['count'],
+        'total_size': summary['total_size'],
+        'meta_removed': meta_removed,
+    })
+
+
+@app.route('/api/backups/<path:filename>/restore', methods=['POST'])
 @require_local_request
 def restore_backup(filename):
     """
@@ -4872,10 +5185,16 @@ def export_docs(name):
 
     include_vector = bool(data.get('include_vector', False))
     fmt = (data.get('format') or 'jsonl').strip().lower()
+    meta = data.get('meta')
+    # source 由前端在导出请求顶层传入（documents / search）；合并进 manifest 的 meta
+    if isinstance(meta, dict):
+        meta = dict(meta)
+        if data.get('source') is not None:
+            meta['source'] = data.get('source')
     try:
         buffer, filename, manifest = build_export_bundle(
             docs,
-            data.get('meta'),
+            meta,
             include_vector=include_vector,
             fmt=fmt,
             collection_name=name,
@@ -5316,7 +5635,7 @@ def init_config_storage():
         format='[%(asctime)s] %(levelname)s %(name)s: %(message)s',
     )
     os.makedirs(get_config_dir(), exist_ok=True)
-    migrate_legacy_config()
+    record_migration_state()
     logger.info('配置文件目录：%s', get_config_dir())
 
 

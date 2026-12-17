@@ -460,7 +460,25 @@
             background: var(--primary-light);
             transition: background 0.4s ease;
         }
-        .backup-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+        .backup-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+        .backup-summary {
+            display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px;
+            margin-bottom: 10px; font-size: 12.5px; color: var(--text-secondary);
+        }
+        .backup-summary b { color: var(--text); font-weight: 600; }
+        .backup-summary .unknown-line { flex-basis: 100%; font-size: 11.5px; color: var(--text-muted); }
+        .backup-table { min-width: 696px; }
+        .backup-table td { vertical-align: middle; }
+        .backup-table th:last-child, .backup-table td:last-child {
+            position: sticky; right: 0; z-index: 1;
+            background: var(--card-bg);
+            box-shadow: -8px 0 8px -8px rgba(0, 0, 0, .18);
+        }
+        .backup-table th:last-child { background: var(--bg); z-index: 2; }
+        [data-theme="dark"] .backup-table th:last-child,
+        [data-theme="dark"] .backup-table td:last-child {
+            box-shadow: -8px 0 8px -8px rgba(0, 0, 0, .6);
+        }
         .backup-empty {
             padding: 16px; text-align: center;
             font-size: 12px; color: var(--text-muted);
@@ -1232,6 +1250,7 @@ const state = {
     importTimer: null,        // 导入进度轮询定时器
     importTarget: null,       // 管理页导入区的目标集合（默认跟随当前集合）
     backups: [],              // 本机删除备份列表
+    backupSummary: null,      // /api/backups 的汇总（与列表同一次响应）
     pendingRestore: null,     // 预检后等待用户选择冲突策略的恢复任务
     charts: {}
 };
@@ -3702,6 +3721,37 @@ function copyReplayParams(btn) {
     copyText(btn.dataset.replay || '');
 }
 
+// 返回是否写入成功：与 copyText 不同，调用方需要明确的成功/失败反馈
+async function writeClipboardText(text) {
+    try {
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(text);
+            return true;
+        }
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        const ok = document.execCommand('copy');
+        area.remove();
+        return ok !== false;
+    } catch (e) {
+        return false;
+    }
+}
+
+async function copyNotFoundIds(btn) {
+    const ids = state.documentsNotFound || [];
+    if (!ids.length) return;
+    if (btn) btn.disabled = true;
+    const ok = await writeClipboardText(ids.join('\n'));
+    if (btn) btn.disabled = false;
+    if (ok) showToast(`已复制 ${ids.length} 个未找到的 ID`, 'success');
+    else showToast('复制失败，请手动选择提示条中的 ID', 'error');
+}
+
 function replayView(source) {
     const meta = source === 'documents' ? state.documentSampleMeta
         : source === 'visualize' ? state.visualizeSampleMeta
@@ -4085,7 +4135,7 @@ async function renderDocuments() {
                     <textarea class="form-textarea" id="doc-fetch-ids" rows="2" style="flex:1;min-width:240px"
                               placeholder="粘贴文档 ID，逗号或换行分隔"></textarea>
                     <button class="btn btn-secondary btn-sm" onclick="fetchDocsByIdsFromInput()">按 ID 取回</button>
-                    <span class="form-hint" style="margin:0">精确取回，不受当前采样/过滤影响；结果复用下方表格、详情与导出</span>
+                    <span class="form-hint" style="margin:0">精确取回，不受当前采样/过滤影响；结果复用下方表格、详情与导出。单次最多 200 个 ID，重复自动去重。</span>
                 </div>
             </div>
             <div class="card-body" id="doc-content">
@@ -4188,6 +4238,11 @@ async function fetchDocsByIdsFromInput() {
     const ids = parseDocIdsInput(input ? input.value : '');
     if (!ids.length) {
         showToast('请先粘贴要取回的文档 ID', 'error');
+        return;
+    }
+    // 后端单次上限 200：前端先预检，超限不发请求，页面停留在原视图
+    if (ids.length > 200) {
+        showToast(`单次最多取回 200 个 ID，当前 ${ids.length} 个，请分批粘贴`, 'error');
         return;
     }
     const content = document.getElementById('doc-content');
@@ -4330,13 +4385,14 @@ function renderDocsNotFoundNotice() {
     const missing = state.documentsNotFound;
     const shown = missing.slice(0, 20).map(id => `<code>${escapeHtml(id)}</code>`).join('、');
     const more = missing.length > 20 ? ` 等 ${missing.length} 个` : '';
-    return `<div class="sample-notice">
+    return `<div class="sample-notice" style="align-items:flex-start;flex-wrap:wrap">
         <span style="flex:none">⚠</span>
-        <div>
+        <div style="flex:1 1 240px;min-width:200px">
             <strong>${missing.length} 个 ID 未找到（not_found）。</strong>
             <div style="margin-top:4px">${shown}${more}</div>
             <div style="margin-top:4px">未找到不代表集合为空；可检查 ID 或点击「重放当前采样」回到采样视图。</div>
         </div>
+        <button class="btn btn-secondary btn-sm" style="margin-left:auto;flex:none;background:var(--card-bg);border-color:var(--warning);color:var(--warning)" onclick="copyNotFoundIds(this)">复制未找到的 ID (${missing.length})</button>
     </div>`;
 }
 
@@ -4858,7 +4914,8 @@ async function loadBackups() {
         // 管理页展示本机全部备份（按集合列区分）；恢复时锁定备份所属集合
         const data = await apiCall('GET', '/api/backups');
         state.backups = data.backups || [];
-        renderBackups(data.directory);
+        state.backupSummary = data.summary || null;
+        renderBackups(data.directory, data.summary);
     } catch (e) {
         const target = document.getElementById('backup-content');
         if (target) {
@@ -4872,20 +4929,43 @@ function formatBackupTime(value) {
     return String(value).replace('T', ' ').replace(/([+-]\d\d:\d\d|Z)$/, '');
 }
 
-function renderBackups(directory) {
+// 与设置页共用同一套大小格式：<1KB 显示 N B，<1MB 显示 N.N KB，其余 N.N MB
+function formatBackupSize(bytes) {
+    if (bytes === null || bytes === undefined || bytes === '') return '—';
+    const value = Number(bytes);
+    if (!Number.isFinite(value) || value < 0) return '—';
+    if (value < 1024) return `${Math.round(value)} B`;
+    if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+    return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderBackups(directory, summary) {
     const el = document.getElementById('backup-content');
     if (!el) return;
     const items = state.backups || [];
+    const footer = `<div class="form-hint" style="margin-top:8px">备份目录：<code>${escapeHtml(directory || '')}</code> · 恢复前先预检：可选择跳过已存在或覆盖，维度不符会在写入前报出，原备份文件保留。</div>`;
     if (!items.length) {
-        el.innerHTML = '<div class="backup-empty">本机还没有删除备份。</div>';
+        el.innerHTML = '<div class="backup-empty">本机还没有删除备份。删除文档时会先把完整文档写入此目录。</div>' + footer;
         return;
     }
 
-    el.innerHTML = `
+    const stats = summary || {};
+    const count = stats.count === undefined ? items.length : stats.count;
+    const totalSize = stats.total_size;
+    const unknown = stats.unknown_size_count || 0;
+    const latest = stats.latest_created_at || (items[0] && items[0].created_at) || null;
+    const totalText = `合计 <b>${formatBackupSize(totalSize)}</b>`
+        + (unknown ? `（另有 ${unknown} 个文件大小未知）` : '');
+    const summaryHtml = `<div class="backup-summary">
+        共 <b>${count}</b> 个备份 · ${totalText} · 最近 <b>${escapeHtml(formatBackupTime(latest))}</b>
+        ${unknown ? `<span class="unknown-line">另有 ${unknown} 个文件大小未知，未计入合计</span>` : ''}
+    </div>`;
+
+    el.innerHTML = summaryHtml + `
         <div class="table-wrap">
-            <table class="data-table">
+            <table class="data-table backup-table">
                 <thead>
-                    <tr><th>备份文件</th><th>集合</th><th>条数</th><th>时间</th><th>操作</th></tr>
+                    <tr><th>备份文件</th><th>集合</th><th>条数</th><th>大小</th><th>时间</th><th>操作</th></tr>
                 </thead>
                 <tbody>
                     ${items.map(item => `
@@ -4893,30 +4973,68 @@ function renderBackups(directory) {
                             <td><code>${escapeHtml(item.filename)}</code></td>
                             <td>${escapeHtml(item.collection || '—')}</td>
                             <td>${item.count === null || item.count === undefined ? '—' : item.count}</td>
+                            <td>${formatBackupSize(item.size)}</td>
                             <td>${escapeHtml(formatBackupTime(item.created_at))}</td>
                             <td>${backupActionHtml(item)}</td>
                         </tr>`).join('')}
                 </tbody>
             </table>
         </div>
-        <div class="form-hint" style="margin-top:8px">备份目录：<code>${escapeHtml(directory || '')}</code> · 恢复前先预检：可选择跳过已存在或覆盖，维度不符会在写入前报出，原备份文件保留。</div>
+        ${footer}
     `;
 }
 
-// 恢复只能回到备份所属集合；集合已被删除时按钮置灰并说明原因
+// 恢复只能回到备份所属集合；集合已被删除时恢复置灰，但删除始终可用
 function backupActionHtml(item) {
     const collection = item.collection || '';
+    const deleteButton = `<button class="btn btn-danger btn-sm" onclick="deleteBackup('${escapeAttr(item.filename)}', this)">删除</button>`;
     if (!collection || !state.collections.includes(collection)) {
         return `
             <div class="backup-actions">
                 <button class="btn btn-secondary btn-sm" disabled title="原集合不存在，无法恢复">恢复（可先预检）</button>
                 <span class="form-hint" style="margin:0;color:var(--error)">原集合${collection ? ` <code>${escapeHtml(collection)}</code> ` : ' '}已不存在，无法恢复</span>
+                ${deleteButton}
             </div>`;
     }
     return `
         <div class="backup-actions">
             <button class="btn btn-secondary btn-sm" onclick="restoreBackup('${escapeAttr(item.filename)}')">恢复（可先预检）</button>
+            ${deleteButton}
         </div>`;
+}
+
+async function deleteBackup(filename, btn) {
+    const item = (state.backups || []).find(backup => backup.filename === filename);
+    if (!item) return;
+    const hasCount = item.count !== null && item.count !== undefined;
+    const contentText = hasCount ? `包含 ${item.count} 条文档` : '条数未知';
+    const collectionText = item.collection ? `集合 ${item.collection}` : '集合未知';
+    const timeText = item.created_at ? formatBackupTime(item.created_at) : '时间未知';
+    const sizeText = item.size === null || item.size === undefined
+        ? '大小未知' : formatBackupSize(item.size);
+    const ok = await showConfirm({
+        title: '删除备份',
+        message: `确定要删除备份 <code>${escapeHtml(filename)}</code> 吗？<br>该备份${contentText}（${escapeHtml(collectionText)}，创建于 ${escapeHtml(timeText)}，大小 ${escapeHtml(sizeText)}）。<br><span class="confirm-warn">删除后无法恢复；集合中已存在的文档不受影响。</span>`,
+        confirmText: '永久删除'
+    });
+    if (!ok) return;
+
+    if (btn) btn.disabled = true;
+    showLoading('删除备份中...');
+    try {
+        const data = await apiCall('DELETE', `/api/backups/${encodeURIComponent(filename)}`);
+        if (data.freed_bytes === null || data.freed_bytes === undefined) {
+            showToast(`已删除备份 ${filename}`, 'success');
+        } else {
+            showToast(`已删除备份 ${filename}，释放 ${formatBackupSize(data.freed_bytes)}`, 'success');
+        }
+        await loadBackups();
+    } catch (e) {
+        showToast('删除备份失败：' + e.message, 'error');
+        if (btn && btn.isConnected) btn.disabled = false;
+    } finally {
+        hideLoading();
+    }
 }
 
 function closeRestorePlanModal() {

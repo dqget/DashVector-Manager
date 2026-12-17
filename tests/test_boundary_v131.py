@@ -44,6 +44,8 @@ WRITE_ROUTES = [
     ('POST', '/api/imports/token/dry-run', None),
     ('POST', '/api/imports/token/commit', {'mode': 'insert'}),
     ('POST', '/api/backups/demo.jsonl/restore', {}),
+    ('DELETE', '/api/backups/demo.jsonl', None),
+    ('POST', '/api/config/open_dir', {'target': 'config'}),
     ('POST', '/api/download_update', None),
     ('POST', '/api/apply_update', None),
     ('POST', '/api/open_url', {'url': 'https://github.com/dqget/DashVector-Manager'}),

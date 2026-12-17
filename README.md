@@ -50,6 +50,30 @@ Open the gear icon in the header (or click the version badge) to switch themes a
 - **Auto update is Windows-only.** macOS builds are distributed as a `.app` zip: quit the app, replace the bundle manually, then reopen it.
 - Update packages are staged next to the executable and re-verified right before being applied; the previous executable is kept as `.old` until the new version starts successfully.
 
+## Configuration file locations
+
+Connections and embedding credentials are stored outside the install directory by default:
+
+| Platform | Default directory |
+| --- | --- |
+| Windows | `%APPDATA%\DashVector-Manager\` (for example `C:\Users\<user>\AppData\Roaming\DashVector-Manager\`) |
+| macOS | `~/Library/Application Support/DashVector-Manager/` |
+| Linux | `$XDG_CONFIG_HOME/dashvector-manager/`, or `~/.config/dashvector-manager/` when `XDG_CONFIG_HOME` is unset |
+
+Files in that directory:
+
+- `connections.json` - saved DashVector connections (including API Key)
+- `embeddings.json` - saved embedding models (including API Key)
+- `backups/` - full document snapshots written before a delete
+
+**Portable mode:** place an empty `portable.flag` file in the application root (next to the packaged executable, or next to `app.py` when running from source). Configuration reads/writes then use the application directory; delete the file to return to the platform default directory.
+
+Priority (highest first): `DVM_CONFIG_DIR` environment variable > `portable.flag` > platform default directory. Use **Settings → Data & Configuration** to see the effective directory and its source.
+
+On first launch from an older layout, configuration files found in the application directory are copied to the new directory. The old files are renamed to `*.bak` and kept in place; they are never silently deleted.
+
+> These files contain plaintext credentials. Do not commit them to a repository or share them.
+
 ## Tech Stack
 
 - Backend: Python 3.13 + Flask 3.1 + dashvector SDK 1.0.23 + numpy
