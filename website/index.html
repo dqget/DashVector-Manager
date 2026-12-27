@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="DashVector Manager — 开源、本地优先的向量数据库可视化管理工作台。轻松完成连接管理、向量检索、批量导入、删除备份与 PCA 可视化。">
+  <meta name="theme-color" content="#f5f6f1">
+  <title>DashVector Manager — 让向量数据清晰可见</title>
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
+  <link rel="stylesheet" href="styles.css">
+  <script>document.documentElement.classList.add('js');</script>
+  <script src="script.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳转到主要内容</a>
+
+  <header class="site-header" data-header>
+    <div class="container nav-wrap">
+      <a class="brand" href="#top" aria-label="DashVector Manager 首页">
+        <img src="assets/icon.svg" alt="" width="38" height="38">
+        <span class="brand-name">DashVector <strong>Manager</strong></span>
+      </a>
+
+      <nav class="desktop-nav" aria-label="主导航">
+        <a href="#features">产品能力</a>
+        <a href="#workflow">工作流</a>
+        <a href="#security">本地与安全</a>
+      </nav>
+
+      <div class="nav-actions">
+        <a class="github-link" href="https://github.com/dqget/DashVector-Manager" target="_blank" rel="noopener noreferrer" aria-label="在 GitHub 查看项目">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .8a11.4 11.4 0 0 0-3.6 22.2c.6.1.8-.2.8-.5v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C16.1 4.7 17.1 5 17.1 5c.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.6.8.5A11.4 11.4 0 0 0 12 .8Z"/></svg>
+          <span>GitHub</span>
+        </a>
+        <a class="button button-small button-dark nav-download" href="https://github.com/dqget/DashVector-Manager/releases" target="_blank" rel="noopener noreferrer">
+          下载应用
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m0 0 4-4m-4 4L6 9M4 16h12"/></svg>
+        </a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="mobile-menu" aria-label="打开导航菜单">
+          <span></span><span></span>
+        </button>
+      </div>
+    </div>
+
+    <nav class="mobile-menu container" id="mobile-menu" aria-label="移动端导航" hidden>
+      <a href="#features">产品能力 <span>01</span></a>
+      <a href="#workflow">工作流 <span>02</span></a>
+      <a href="#security">本地与安全 <span>03</span></a>
+      <a href="https://github.com/dqget/DashVector-Manager" target="_blank" rel="noopener noreferrer">GitHub <span>↗</span></a>
+      <a class="button button-primary" href="https://github.com/dqget/DashVector-Manager/releases" target="_blank" rel="noopener noreferrer">免费下载</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top">
+      <div class="hero-grid" aria-hidden="true"></div>
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="container hero-layout">
+        <div class="hero-copy reveal">
+          <div class="eyebrow"><span class="eyebrow-dot"></span>开源 · 本地优先 · 跨平台</div>
+          <h1>向量数据，<br><span>从此清晰可见。</span></h1>
+          <p class="hero-description">连接、检索、导入与可视化——在一个轻量、开源的工作台里，完成 DashVector 的日常管理。</p>
+          <div class="hero-actions">
+            <a class="button button-primary button-large" href="https://github.com/dqget/DashVector-Manager/releases" target="_blank" rel="noopener noreferrer">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v11m0 0 4-4m-4 4L6 9M3 15v2h14v-2"/></svg>
+              免费下载
+            </a>
+            <a class="button button-ghost button-large" href="#features">探索产品能力 <span aria-hidden="true">↘</span></a>
+          </div>
+          <div class="hero-meta">
+            <div class="platform-icons" aria-hidden="true">
+              <span><svg viewBox="0 0 24 24"><path d="m3 5 7.5-1v8H3V5Zm9-1.2L21 2.5V12h-9V3.8ZM3 13.5h7.5v8L3 20.4v-6.9Zm9 0h9v9l-9-1.3v-7.7Z"/></svg></span>
+              <span><svg viewBox="0 0 24 24"><path d="M16.7 12.7c0-2.4 2-3.6 2.1-3.7a4.5 4.5 0 0 0-3.6-1.9c-1.5-.2-3 .9-3.8.9-.8 0-2-.9-3.3-.9a4.9 4.9 0 0 0-4.1 2.5c-1.8 3-.5 7.5 1.2 10 .8 1.2 1.8 2.5 3.1 2.5 1.2 0 1.7-.8 3.2-.8s1.9.8 3.2.8 2.2-1.2 3-2.4a10.8 10.8 0 0 0 1.4-2.8 4.3 4.3 0 0 1-2.4-4.2ZM14.3 5.6A4.3 4.3 0 0 0 15.3 2a4.4 4.4 0 0 0-2.9 1.5 4.1 4.1 0 0 0-1 3.4c1.1.1 2.2-.5 2.9-1.3Z"/></svg></span>
+              <span><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm-1.4 15.4L5 11.8l1.4-1.4 4.2 4.2 7-7 1.4 1.4-8.4 8.4Z"/></svg></span>
+            </div>
+            <p>Windows / macOS / Linux 源码运行<br><span>MIT 开源许可 · 当前版本 v1.4.1</span></p>
+          </div>
+        </div>
+
+        <div class="product-stage reveal reveal-delay" aria-label="DashVector Manager 产品界面示意">
+          <div class="stage-note stage-note-top">
+            <span class="note-icon">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 15 8 9l3 3 6-8M13 4h4v4"/></svg>
+            </span>
+            <span><small>VECTOR INSIGHT</small><strong>PCA · 2D 投影</strong></span>
+          </div>
+
+          <div class="app-window">
+            <div class="window-bar">
+              <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+              <span class="window-title">DashVector Manager</span>
+              <span class="window-version">v1.4.1</span>
+            </div>
+            <div class="app-layout">
+              <aside class="app-sidebar">
+                <div class="mini-brand"><img src="assets/icon.svg" alt="" width="24" height="24"><span>工作台</span></div>
+                <p class="sidebar-label">工作区</p>
+                <div class="side-item active"><span class="side-icon">⌁</span>知识库检索<i>12</i></div>
+                <div class="side-item"><span class="side-icon">◫</span>集合管理</div>
+                <div class="side-item"><span class="side-icon">⇅</span>批量导入</div>
+                <div class="side-item"><span class="side-icon">◌</span>向量可视化</div>
+                <div class="sidebar-bottom"><span class="connection-dot"></span>本地工作区</div>
+              </aside>
+              <div class="app-content">
+                <div class="app-heading">
+                  <div><small>演示工作区 / COLLECTION</small><h3>知识库检索</h3></div>
+                  <span class="connected-badge"><i></i>已连接</span>
+                </div>
+                <div class="metric-grid">
+                  <div class="metric"><span>文档数量</span><strong>12,480</strong><small>↑ 8.2% 本周</small></div>
+                  <div class="metric"><span>向量维度</span><strong>1,536</strong><small>FLOAT32</small></div>
+                  <div class="metric"><span>平均响应</span><strong>24 <em>ms</em></strong><small>最近 30 次查询</small></div>
+                </div>
+                <div class="chart-panel">
+                  <div class="chart-heading"><span>相似度分布</span><small>TOPK · 10</small></div>
+                  <svg class="scatter-chart" viewBox="0 0 520 178" role="img" aria-label="向量相似度散点图示意">
+                    <defs>
+                      <linearGradient id="chartArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff7a1a" stop-opacity=".22"/><stop offset="1" stop-color="#ff7a1a" stop-opacity="0"/></linearGradient>
+                      <filter id="pointGlow"><feGaussianBlur stdDeviation="4" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+                    </defs>
+                    <g class="chart-grid"><path d="M35 22H505M35 62H505M35 102H505M35 142H505"/><path d="M75 12V152M175 12V152M275 12V152M375 12V152M475 12V152"/></g>
+                    <path class="chart-area" d="M35 142C92 132 112 82 170 94S253 42 310 65s79-38 128-12 45 35 67 16v73H35Z"/>
+                    <path class="chart-line" d="M35 142C92 132 112 82 170 94S253 42 310 65s79-38 128-12 45 35 67 16"/>
+                    <g class="chart-points"><circle cx="92" cy="119" r="5"/><circle cx="170" cy="94" r="5"/><circle cx="240" cy="65" r="5"/><circle cx="310" cy="65" r="5"/><circle cx="383" cy="43" r="5"/><circle class="active-point" cx="438" cy="53" r="7" filter="url(#pointGlow)"/><circle cx="492" cy="77" r="5"/></g>
+                    <g class="chart-axis"><text x="35" y="172">0.0</text><text x="244" y="172">0.5</text><text x="478" y="172">1.0</text></g>
+                  </svg>
+                </div>
+                <div class="result-row"><span class="doc-icon">D</span><div><strong>product-handbook.pdf</strong><small>doc_00842 · 产品文档</small></div><b>0.962</b></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="stage-note stage-note-bottom">
+            <span class="note-icon note-success"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 10 4 4 8-8"/></svg></span>
+            <span><small>DELETE BACKUP</small><strong>删除前自动备份</strong></span>
+            <i>已完成</i>
+          </div>
+        </div>
+      </div>
+
+      <div class="container hero-stats reveal">
+        <div><strong>3 <span>步</span></strong><p>可校验的批量导入</p></div>
+        <div><strong>2D <span>PCA</span></strong><p>直观的向量空间探索</p></div>
+        <div><strong>20 <span>MB</span></strong><p>单文件 JSONL / CSV 导入</p></div>
+        <div><strong>100<span>%</span></strong><p>配置与凭据本地保存</p></div>
+      </div>
+    </section>
+
+    <section class="use-cases" aria-label="适用场景">
+      <div class="container use-case-row">
+        <p>为现代 AI 数据工作流而设计</p>
+        <div><span>RAG 知识库</span><i></i><span>语义搜索</span><i></i><span>智能推荐</span><i></i><span>向量分析</span></div>
+      </div>
+    </section>
+
+    <section class="section features" id="features">
+      <div class="container">
+        <div class="section-heading reveal">
+          <div><span class="section-kicker">01 / CAPABILITIES</span><h2>从管理到洞察，<br>一个工作台就够。</h2></div>
+          <p>不再切换于控制台、脚本与表格之间。把高频操作收进同一个清晰、可靠的工作界面。</p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="feature-card feature-search reveal">
+            <div class="feature-copy">
+              <span class="feature-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5M8 10.5h5M10.5 8v5"/></svg></span>
+              <span class="feature-number">01</span>
+              <h3>不止检索，更能理解结果</h3>
+              <p>支持向量、ID 与文本搜索，结合过滤条件、TopK 和相似度图表，快速定位真正相关的内容。</p>
+            </div>
+            <div class="search-demo" aria-hidden="true">
+              <div class="search-input"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><span>查找与「向量检索」相关的文档</span><kbd>↵</kbd></div>
+              <div class="search-result"><span class="result-rank">01</span><div><strong>向量数据库检索指南</strong><small>knowledge / search / guide.md</small></div><b>98.2%</b></div>
+              <div class="search-result"><span class="result-rank">02</span><div><strong>RAG 应用设计实践</strong><small>knowledge / rag / practice.md</small></div><b>94.7%</b></div>
+              <div class="search-result faded"><span class="result-rank">03</span><div><strong>Embedding 模型入门</strong><small>knowledge / embedding / intro.md</small></div><b>91.3%</b></div>
+            </div>
+          </article>
+
+          <article class="feature-card feature-visual reveal reveal-delay-sm">
+            <div class="feature-copy">
+              <span class="feature-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="17" r="2"/><circle cx="12" cy="7" r="2"/><circle cx="18" cy="15" r="2"/><path d="m7 15 4-6m1-1 5 6M8 17h8"/></svg></span>
+              <span class="feature-number">02</span>
+              <h3>看见向量的距离</h3>
+              <p>PCA 降维生成 2D 散点图，点选即可查看文档与相似 TopK。</p>
+            </div>
+            <div class="vector-map" aria-hidden="true">
+              <span class="map-label">EXPLAINED VARIANCE <b>86.4%</b></span>
+              <i class="axis axis-x"></i><i class="axis axis-y"></i>
+              <span class="vector-point p1"></span><span class="vector-point p2"></span><span class="vector-point p3"></span><span class="vector-point p4"></span><span class="vector-point p5"></span><span class="vector-point p6"></span><span class="vector-point p7"></span><span class="vector-point p8"></span><span class="vector-point p9"></span>
+              <span class="point-tooltip">doc_00842 <b>0.962</b></span>
+            </div>
+          </article>
+
+          <article class="feature-card feature-import reveal">
+            <div class="feature-copy">
+              <span class="feature-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m0 0L7 8m5-5 5 5M4 14v6h16v-6"/></svg></span>
+              <span class="feature-number">03</span>
+              <h3>三步导入，心中有数</h3>
+              <p>预览、校验、分批写入。错误逐行定位，失败记录可下载重试。</p>
+            </div>
+            <div class="import-steps" aria-hidden="true"><span class="done"><i>✓</i>预览</span><b></b><span class="done"><i>✓</i>校验</span><b></b><span class="active"><i>3</i>写入</span></div>
+            <div class="import-file" aria-hidden="true"><span>JL</span><div><strong>knowledge-base.jsonl</strong><small>12,480 行 · 校验通过</small></div><i>✓</i></div>
+          </article>
+
+          <article class="feature-card feature-backup reveal reveal-delay-sm">
+            <div class="feature-copy">
+              <span class="feature-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v5c0 5 3.4 8.5 8 10 4.6-1.5 8-5 8-10V6l-8-3Z"/><path d="m8 12 2.5 2.5L16 9"/></svg></span>
+              <span class="feature-number">04</span>
+              <h3>删除之前，先留退路</h3>
+              <p>删除前自动备份完整文档，恢复支持预检、跳过或覆盖。</p>
+            </div>
+            <div class="backup-visual" aria-hidden="true"><div class="backup-ring"><svg viewBox="0 0 36 36"><path class="ring-bg" d="M18 2.5a15.5 15.5 0 1 1 0 31 15.5 15.5 0 0 1 0-31"/><path class="ring-value" d="M18 2.5a15.5 15.5 0 1 1 0 31 15.5 15.5 0 0 1 0-31"/></svg><strong>100<small>%</small></strong></div><p>BACKUP COMPLETE<span>1,024 条文档已安全保存</span></p></div>
+          </article>
+
+          <article class="feature-card feature-code reveal">
+            <div class="feature-copy">
+              <span class="feature-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 16"/></svg></span>
+              <span class="feature-number">05</span>
+              <h3>从查询到交付</h3>
+              <p>一键复制 Python / cURL 片段，保存查询预设并导出完整报告。</p>
+            </div>
+            <div class="code-snippet" aria-hidden="true"><div><i></i><i></i><i></i><span>query.py</span><b>复制</b></div><pre><span class="code-purple">collection</span>.query(
+  vector=<span class="code-orange">[0.12, ...]</span>,
+  topk=<span class="code-green">10</span>,
+  filter=<span class="code-green">'score &gt; 0.8'</span>
+)</pre></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section workflow" id="workflow">
+      <div class="container workflow-wrap">
+        <div class="workflow-grid-bg" aria-hidden="true"></div>
+        <div class="workflow-layout">
+          <div class="workflow-copy reveal">
+            <span class="section-kicker section-kicker-light">02 / WORKFLOW</span>
+            <h2>从连接到洞察，<br>只需三步。</h2>
+            <p>保留必要的专业控制，省去重复的操作负担。</p>
+            <div class="workflow-steps" role="group" aria-label="切换工作流演示">
+              <button class="workflow-step active" type="button" data-step="connect" aria-pressed="true">
+                <span>01</span><div><strong>连接你的集群</strong><small>API Key + Endpoint，即连即用</small></div><i>↗</i>
+              </button>
+              <button class="workflow-step" type="button" data-step="import" aria-pressed="false">
+                <span>02</span><div><strong>导入并校验数据</strong><small>问题在写入之前被发现</small></div><i>↗</i>
+              </button>
+              <button class="workflow-step" type="button" data-step="explore" aria-pressed="false">
+                <span>03</span><div><strong>探索与交付结果</strong><small>搜索、可视化、导出代码</small></div><i>↗</i>
+              </button>
+            </div>
+          </div>
+
+          <div class="workflow-display reveal reveal-delay">
+            <div class="display-bar"><div><i></i><i></i><i></i></div><span id="workflow-title">连接 DashVector 集群</span><small>1 / 3</small></div>
+            <div class="workflow-panel active" data-panel="connect">
+              <div class="panel-intro"><span class="panel-status-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8M12 8v8"/><circle cx="12" cy="12" r="9"/></svg></span><div><small>NEW CONNECTION</small><h3>添加一个工作区</h3></div></div>
+              <div class="mock-field"><label>连接名称</label><div><span>知识库 · 生产环境</span><i>✓</i></div></div>
+              <div class="mock-field"><label>ENDPOINT</label><div><span>vrs-cn-example.dashvector.cn</span><i>✓</i></div></div>
+              <div class="mock-field"><label>API KEY</label><div><span>••••••••••••••••••••••••</span><i>仅保存在本机</i></div></div>
+              <div class="mock-connect-result"><span>✓</span><div><strong>连接成功</strong><small>发现 6 个集合 · 响应 32ms</small></div><button type="button" tabindex="-1">进入工作区 →</button></div>
+            </div>
+            <div class="workflow-panel" data-panel="import" hidden>
+              <div class="panel-intro"><span class="panel-status-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7 9m5-5 5 5M4 15v5h16v-5"/></svg></span><div><small>SMART IMPORT</small><h3>导入知识库文档</h3></div></div>
+              <div class="upload-box"><span>JL</span><strong>knowledge-base.jsonl</strong><small>18.4 MB · 12,480 行</small><i>100%</i><b></b></div>
+              <div class="validation-row"><div><strong>12,476</strong><span>可写入</span></div><div><strong>4</strong><span>需修正</span></div><div><strong>1,536</strong><span>向量维度</span></div></div>
+              <div class="validation-message"><span>!</span><p><strong>发现问题？没关系。</strong><small>下载失败行，修正后可直接重新上传。</small></p><button type="button" tabindex="-1">下载失败行 ↓</button></div>
+            </div>
+            <div class="workflow-panel" data-panel="explore" hidden>
+              <div class="panel-intro"><span class="panel-status-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg></span><div><small>QUERY & DELIVER</small><h3>让结果继续发挥价值</h3></div></div>
+              <div class="explore-query"><span>搜索</span><p>如何构建企业知识库？</p><kbd>TopK 10</kbd></div>
+              <div class="explore-result"><span>01</span><p><strong>企业知识库建设指南</strong><small>enterprise / knowledge / guide.pdf</small></p><b>0.962</b></div>
+              <div class="explore-result"><span>02</span><p><strong>RAG 系统设计最佳实践</strong><small>enterprise / rag / best-practice.pdf</small></p><b>0.947</b></div>
+              <div class="delivery-actions"><span>PYTHON</span><span>cURL</span><span>查询报告</span><button type="button" tabindex="-1">导出结果 ↗</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section security" id="security">
+      <div class="container">
+        <div class="security-heading reveal"><span class="section-kicker">03 / LOCAL FIRST</span><h2>你的数据，始终由你掌握。</h2><p>凭据与备份不离开你的设备，管理操作也有清晰的安全边界。</p></div>
+        <div class="security-grid">
+          <article class="reveal"><span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg></span><div><h3>本地保存凭据</h3><p>连接与模型配置保存在系统配置目录，不随安装包对外共享。</p></div></article>
+          <article class="reveal reveal-delay-sm"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v5c0 5 3.4 8.5 8 10 4.6-1.5 8-5 8-10V6l-8-3Z"/><path d="M9 12h6m-3-3v6"/></svg></span><div><h3>可恢复的管理操作</h3><p>删除前完整备份，恢复前预检冲突，关键操作不再不可逆。</p></div></article>
+          <article class="reveal reveal-delay"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/><circle cx="12" cy="12" r="3"/></svg></span><div><h3>本地来源访问控制</h3><p>服务仅放行本机来源的跨域请求，降低不必要的暴露风险。</p></div></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="download-section">
+      <div class="container download-card reveal">
+        <div class="download-orbit orbit-one" aria-hidden="true"></div><div class="download-orbit orbit-two" aria-hidden="true"></div>
+        <div class="download-copy"><span class="section-kicker">OPEN SOURCE · MIT LICENSE</span><h2>把复杂的向量操作，<br>变成清晰的日常工作。</h2><p>免费、开源，为每一次 AI 数据探索而准备。</p></div>
+        <div class="download-action"><a class="button button-light button-large" href="https://github.com/dqget/DashVector-Manager/releases" target="_blank" rel="noopener noreferrer">下载 DashVector Manager <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m0 0 4-4m-4 4L6 9M4 16h12"/></svg></a><span>Windows / macOS · v1.4.1</span></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-main">
+      <div><a class="brand" href="#top"><img src="assets/icon.svg" alt="" width="34" height="34"><span class="brand-name">DashVector <strong>Manager</strong></span></a><p>让向量数据清晰可见。</p></div>
+      <div class="footer-links"><div><strong>产品</strong><a href="#features">产品能力</a><a href="#workflow">工作流</a><a href="#security">本地与安全</a></div><div><strong>资源</strong><a href="https://github.com/dqget/DashVector-Manager" target="_blank" rel="noopener noreferrer">GitHub ↗</a><a href="https://github.com/dqget/DashVector-Manager/releases" target="_blank" rel="noopener noreferrer">版本下载 ↗</a><a href="https://github.com/dqget/DashVector-Manager/issues" target="_blank" rel="noopener noreferrer">问题反馈 ↗</a></div></div>
+    </div>
+    <div class="container footer-bottom"><span>© <span id="current-year">2026</span> DashVector Manager. MIT Licensed.</span><span>为 AI 开发者与数据团队而构建 <i>↗</i></span></div>
+  </footer>
+</body>
+</html>
